@@ -266,6 +266,7 @@ static const SimplePipelineInfo supportedDevices[] = {
 	{ "mxc-isi", {}, false },
 	{ "qcom-camss", {}, true },
 	{ "sun6i-csi", {}, false },
+	{ "tegra-video", {}, true },
 };
 
 bool isRaw(const StreamConfiguration &cfg)
