@@ -315,9 +315,20 @@ EGLDisplay eGL::probeDisplay()
 {
 	EGLDisplay display;
 
+#if defined(__ANDROID__)
+	/*
+	 * Android's EGL loader accepts no platform but its own
+	 * (EGL_PLATFORM_ANDROID_KHR) and rejects the surfaceless one. Its
+	 * default display serves off-screen rendering as well: contexts are
+	 * made current without a surface (EGL_KHR_surfaceless_context) and
+	 * render to DMA-BUF backed textures.
+	 */
+	display = eglGetDisplay(EGL_DEFAULT_DISPLAY);
+#else
 	display = eglGetPlatformDisplay(EGL_PLATFORM_SURFACELESS_MESA,
 					EGL_DEFAULT_DISPLAY,
 					nullptr);
+#endif
 
 	if (display == EGL_NO_DISPLAY) {
 		LOG(eGL, Info) << "Unable to get EGL display";
