@@ -59,7 +59,9 @@ int DebayerEGL::getInputConfig(PixelFormat inputFormat, DebayerInputConfig &conf
 	std::vector<PixelFormat> outputFormats = { formats::XRGB8888,
 						   formats::ARGB8888,
 						   formats::XBGR8888,
-						   formats::ABGR8888 };
+						   formats::ABGR8888,
+						   formats::NV12,
+						   formats::NV21 };
 
 	if ((bayerFormat.bitDepth == 8 || bayerFormat.bitDepth == 10) &&
 	    bayerFormat.packing == BayerFormat::Packing::None &&
@@ -154,6 +156,9 @@ int DebayerEGL::initBayerShaders(PixelFormat inputFormat, PixelFormat outputForm
 	 * are actually stored by EGL.
 	 */
 	switch (outputFormat) {
+	case formats::NV12:
+	case formats::NV21:
+		/* RGB to an intermediate texture, converted by initYuvShaders() */
 	case formats::ARGB8888:
 	case formats::XRGB8888:
 		break;
@@ -329,6 +334,9 @@ int DebayerEGL::configure(const StreamConfiguration &inputCfg,
 
 	outputPixelFormat_ = outputCfg.pixelFormat;
 	outputSize_ = outputCfg.size;
+	yuvOutput_ = outputPixelFormat_ == formats::NV12 ||
+		     outputPixelFormat_ == formats::NV21;
+	yuvSwapUV_ = outputPixelFormat_ == formats::NV21;
 	nativeOutputSize_ = outSizeRange.max;
 
 	window_.x = ((inputCfg.size.width - outputCfg.size.width) / 2) &
@@ -594,17 +602,195 @@ eGLImage *DebayerEGL::getCachedOutputFrameBuffer(FrameBuffer *output)
 	return eglImageOut;
 }
 
+int DebayerEGL::initYuvShaders()
+{
+	std::vector<std::string> shaderEnv;
+	GLuint vertexShaderId = 0;
+	GLuint fragmentShaderId = 0;
+
+	egl_.pushEnv(shaderEnv, "#version 100");
+
+	if (egl_.compileVertexShader(vertexShaderId, identity_vert, shaderEnv)) {
+		LOG(Debayer, Error) << "Compile YUV vertex shader fail";
+		return -ENODEV;
+	}
+	utils::scope_exit vShaderGuard([&] { glDeleteShader(vertexShaderId); });
+
+	if (egl_.compileFragmentShader(fragmentShaderId, rgb_to_yuv_frag, shaderEnv)) {
+		LOG(Debayer, Error) << "Compile YUV fragment shader fail";
+		return -ENODEV;
+	}
+	utils::scope_exit fShaderGuard([&] { glDeleteShader(fragmentShaderId); });
+
+	if (egl_.linkProgram(yuvProgramId_, vertexShaderId, fragmentShaderId)) {
+		LOG(Debayer, Error) << "Linking YUV program fail";
+		return -ENODEV;
+	}
+
+	yuvAttributeVertex_ = glGetAttribLocation(yuvProgramId_, "vertexIn");
+	yuvAttributeTexture_ = glGetAttribLocation(yuvProgramId_, "textureIn");
+	yuvUniformRgb_ = glGetUniformLocation(yuvProgramId_, "tex_rgb");
+	yuvUniformChroma_ = glGetUniformLocation(yuvProgramId_, "chroma");
+	yuvUniformSwapUV_ = glGetUniformLocation(yuvProgramId_, "swap_uv");
+	yuvUniformProjMatrix_ = glGetUniformLocation(yuvProgramId_, "proj_matrix");
+	yuvUniformStrideFactor_ = glGetUniformLocation(yuvProgramId_, "stride_factor");
+
+	/*
+	 * The debayered picture, sampled with linear filtering: luma
+	 * fragments fall on texel centres, chroma fragments between four
+	 * texels, whose mean the filter returns.
+	 */
+	rgbTexture_.emplace(GL_RGBA, outputSize_.width, outputSize_.height,
+			    outputSize_.width * 4, GL_TEXTURE3, 3);
+	egl_.createOutputTexture2D(*rgbTexture_);
+	egl_.activateBindTexture(*rgbTexture_);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+
+	GLenum err = glGetError();
+	if (err != GL_NO_ERROR) {
+		LOG(Debayer, Error) << "YUV set-up error " << err;
+		return -ENODEV;
+	}
+
+	return 0;
+}
+
+/*
+ * The luma and chroma planes of a YUV output buffer as two render targets,
+ * created once per buffer: an R8 image of the full size and a GR88 image of
+ * half the size at the chroma plane's offset, both with the output stride.
+ */
+int DebayerEGL::getCachedYuvOutput(FrameBuffer *output, eGLImage **luma, eGLImage **chroma)
+{
+	const FrameBuffer::Plane &plane0 = output->planes()[0];
+	const SharedFD &fd = plane0.fd;
+
+	for (unsigned int i = 0; i < eglImageOutCache_.size(); i++) {
+		if (eglImageOutCache_[i].first == fd) {
+			*luma = eglImageOutCache_[i].second.get();
+			*chroma = eglImageOutChromaCache_[i].second.get();
+			return 0;
+		}
+	}
+
+	/* The chroma plane: a plane of its own, or right after the luma plane */
+	unsigned int chromaOffset = plane0.offset + outputConfig_.stride * outputSize_.height;
+	if (output->planes().size() >= 2) {
+		if (output->planes()[1].fd != fd) {
+			LOG(Debayer, Error) << "YUV planes in different DMA-BUFs";
+			return -EINVAL;
+		}
+		chromaOffset = output->planes()[1].offset;
+	}
+
+	if (eglImageOutCache_.size() >= outputBufferCount_) {
+		eglImageOutCache_.pop_front();
+		eglImageOutChromaCache_.pop_front();
+	}
+
+	auto lumaImage = std::make_unique<eGLImage>(GL_RED, outputSize_.width, outputSize_.height,
+						    outputConfig_.stride, GL_TEXTURE1, 1);
+	lumaImage->offset_ = plane0.offset;
+	auto chromaImage = std::make_unique<eGLImage>(GL_RG, outputSize_.width / 2,
+						      outputSize_.height / 2,
+						      outputConfig_.stride, GL_TEXTURE1, 1);
+	chromaImage->offset_ = chromaOffset;
+
+	if (egl_.createOutputDMABufTexture2D(*lumaImage, fd.get()) ||
+	    egl_.createOutputDMABufTexture2D(*chromaImage, fd.get())) {
+		LOG(Debayer, Error) << "Importing the YUV output DMA-BUF failed";
+		return -ENODEV;
+	}
+
+	*luma = lumaImage.get();
+	*chroma = chromaImage.get();
+	eglImageOutCache_.emplace_back(fd, std::move(lumaImage));
+	eglImageOutChromaCache_.emplace_back(fd, std::move(chromaImage));
+
+	return 0;
+}
+
+int DebayerEGL::convertToYuv(eGLImage &luma, eGLImage &chroma)
+{
+	static const GLfloat vcoordinates[4][2] = {
+		{ -1.0f, -1.0f },
+		{ -1.0f, +1.0f },
+		{ +1.0f, +1.0f },
+		{ +1.0f, -1.0f },
+	};
+	static const GLfloat tcoordinates[4][2] = {
+		{ 0.0f, 0.0f },
+		{ 0.0f, 1.0f },
+		{ 1.0f, 1.0f },
+		{ 1.0f, 0.0f },
+	};
+	static const GLfloat identity[] = {
+		1, 0, 0, 0,
+		0, 1, 0, 0,
+		0, 0, 1, 0,
+		0, 0, 0, 1,
+	};
+
+	glUseProgram(yuvProgramId_);
+
+	glEnableVertexAttribArray(yuvAttributeVertex_);
+	glVertexAttribPointer(yuvAttributeVertex_, 2, GL_FLOAT, GL_TRUE,
+			      2 * sizeof(GLfloat), vcoordinates);
+	glEnableVertexAttribArray(yuvAttributeTexture_);
+	glVertexAttribPointer(yuvAttributeTexture_, 2, GL_FLOAT, GL_TRUE,
+			      2 * sizeof(GLfloat), tcoordinates);
+
+	egl_.activateBindTexture(*rgbTexture_);
+	glUniform1i(yuvUniformRgb_, rgbTexture_->texture_unit_uniform_id_);
+	glUniform1f(yuvUniformSwapUV_, yuvSwapUV_ ? 1.0f : 0.0f);
+	glUniformMatrix4fv(yuvUniformProjMatrix_, 1, GL_FALSE, identity);
+	glUniform1f(yuvUniformStrideFactor_, 1.0f);
+
+	/* Luma, one sample per pixel */
+	egl_.attachTextureToFBO(luma);
+	glViewport(0, 0, luma.width_, luma.height_);
+	glUniform1f(yuvUniformChroma_, 0.0f);
+	glDrawArrays(GL_TRIANGLE_FAN, 0, DEBAYER_OPENGL_COORDS);
+
+	/* Chroma, one pair per 2x2 block */
+	egl_.attachTextureToFBO(chroma);
+	glViewport(0, 0, chroma.width_, chroma.height_);
+	glUniform1f(yuvUniformChroma_, 1.0f);
+	glDrawArrays(GL_TRIANGLE_FAN, 0, DEBAYER_OPENGL_COORDS);
+
+	glUseProgram(programId_);
+
+	GLenum err = glGetError();
+	if (err != GL_NO_ERROR) {
+		LOG(eGL, Error) << "YUV conversion fail " << err;
+		return -ENODEV;
+	}
+
+	return 0;
+}
+
 int DebayerEGL::debayerGPU(FrameBuffer *input, FrameBuffer *output, const DebayerParams &params, std::optional<MappedFrameBuffer> *inMapped, std::optional<DmaSyncer> *inDmaSyncer)
 {
 	eGLImage *eglImageIn;
 	eGLImage *eglImageOut;
+	eGLImage *luma = nullptr;
+	eGLImage *chroma = nullptr;
 
 	eglImageIn = getCachedInputFrameBuffer(input, inMapped, inDmaSyncer);
 	if (!eglImageIn)
 		return -ENOMEM;
-	eglImageOut = getCachedOutputFrameBuffer(output);
-	if (!eglImageOut)
-		return -ENOMEM;
+
+	if (yuvOutput_) {
+		if (getCachedYuvOutput(output, &luma, &chroma))
+			return -ENOMEM;
+		/* Debayer to the intermediate RGB texture */
+		eglImageOut = &*rgbTexture_;
+	} else {
+		eglImageOut = getCachedOutputFrameBuffer(output);
+		if (!eglImageOut)
+			return -ENOMEM;
+	}
 
 	egl_.attachTextureToFBO(*eglImageOut);
 	setShaderVariableValues(*eglImageIn, params);
@@ -617,9 +803,12 @@ int DebayerEGL::debayerGPU(FrameBuffer *input, FrameBuffer *output, const Debaye
 	if (err != GL_NO_ERROR) {
 		LOG(eGL, Error) << "Drawing scene fail " << err;
 		return -ENODEV;
-	} else {
-		egl_.flushOutput();
 	}
+
+	if (yuvOutput_ && convertToYuv(*luma, *chroma))
+		return -ENODEV;
+
+	egl_.flushOutput();
 
 	return 0;
 }
@@ -643,7 +832,8 @@ void DebayerEGL::process(uint32_t frame, FrameBuffer *input, FrameBuffer *output
 		goto error;
 	}
 
-	metadata.planes()[0].bytesused = output->planes()[0].length;
+	for (unsigned int i = 0; i < metadata.planes().size() && i < output->planes().size(); i++)
+		metadata.planes()[i].bytesused = output->planes()[i].length;
 
 	/* Calculate stats for the whole frame */
 	if (frame % SwStatsCpu::kStatPerNumFrames) {
@@ -691,6 +881,13 @@ int DebayerEGL::start()
 	if (initBayerShaders(inputPixelFormat_, outputPixelFormat_))
 		return -EINVAL;
 
+	if (yuvOutput_) {
+		if (initYuvShaders())
+			return -EINVAL;
+		/* initBayerShaders() left the debayer program in use: keep it */
+		glUseProgram(programId_);
+	}
+
 	if (lscEnabled_) {
 		constexpr unsigned int gridSize = DebayerParams::kLscGridSize;
 		constexpr unsigned int stride = gridSize * DebayerParams::kLscBytesPerCell;
@@ -709,7 +906,14 @@ int DebayerEGL::start()
 void DebayerEGL::stop()
 {
 	eglImageOutCache_.clear();
+	eglImageOutChromaCache_.clear();
 	eglImageInCache_.clear();
+	rgbTexture_.reset();
+
+	if (yuvProgramId_) {
+		glDeleteProgram(yuvProgramId_);
+		yuvProgramId_ = 0;
+	}
 
 	eglImageLscLookup_.reset();
 	lscLutVersion_.reset();

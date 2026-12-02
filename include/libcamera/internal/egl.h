@@ -63,7 +63,7 @@ public:
 	 */
 	eGLImage(GLint format, uint32_t width, uint32_t height, uint32_t stride, GLenum texture_unit, uint32_t texture_unit_uniform_id)
 		: format_(format), width_(width), height_(height), stride_(stride),
-		  framesize_(stride * height),
+		  offset_(0), framesize_(stride * height),
 		  texture_unit_uniform_id_(texture_unit_uniform_id),
 		  texture_unit_(texture_unit)
 	{
@@ -87,7 +87,7 @@ public:
 	uint32_t width_; /**< Image width in pixels */
 	uint32_t height_; /**< Image height in pixels */
 	uint32_t stride_; /**< Row stride in bytes */
-	uint32_t offset_; /**< Buffer offset (reserved for future use) */
+	uint32_t offset_; /**< Offset of the image in its DMA-BUF, in bytes */
 	uint32_t framesize_; /**< Total frame size in bytes (stride * height) */
 	uint32_t texture_unit_uniform_id_; /**< Shader uniform id for texture unit */
 	GLenum texture_unit_; /**< Texture unit associated with this image eg (GL_TEXTURE0) */

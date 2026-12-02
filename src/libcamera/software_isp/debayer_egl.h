@@ -72,10 +72,33 @@ private:
 	eGLImage *getCachedInputFrameBuffer(FrameBuffer *input, std::optional<MappedFrameBuffer> *inMapped, std::optional<DmaSyncer> *inDmaSyncer);
 	eGLImage *getCachedOutputFrameBuffer(FrameBuffer *output);
 
+	/* Semi-planar YUV 4:2:0 output (NV12, NV21) */
+	int initYuvShaders();
+	int getCachedYuvOutput(FrameBuffer *output, eGLImage **luma, eGLImage **chroma);
+	int convertToYuv(eGLImage &luma, eGLImage &chroma);
+
 	/* Shader program identifiers */
 	GLuint vertexShaderId_ = 0;
 	GLuint fragmentShaderId_ = 0;
 	GLuint programId_ = 0;
+
+	/*
+	 * YUV output: the debayer pass renders to rgbTexture_, then the
+	 * conversion program writes the luma (R8) and chroma (GR88) planes
+	 * of the output buffer, cached per buffer as for RGB output.
+	 */
+	bool yuvOutput_ = false;
+	bool yuvSwapUV_ = false;
+	GLuint yuvProgramId_ = 0;
+	GLint yuvAttributeVertex_;
+	GLint yuvAttributeTexture_;
+	GLint yuvUniformRgb_;
+	GLint yuvUniformChroma_;
+	GLint yuvUniformSwapUV_;
+	GLint yuvUniformProjMatrix_;
+	GLint yuvUniformStrideFactor_;
+	std::optional<eGLImage> rgbTexture_;
+	std::deque<std::pair<SharedFD, std::unique_ptr<eGLImage>>> eglImageOutChromaCache_;
 
 	/* Pointer to object representing input texture */
 	std::deque<std::pair<SharedFD, std::unique_ptr<eGLImage>>> eglImageInCache_;

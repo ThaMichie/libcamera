@@ -200,7 +200,7 @@ int eGL::createDMABufTexture2D(eGLImage &eglImage, int fd, bool output)
 		EGL_HEIGHT, (EGLint)eglImage.height_,
 		EGL_LINUX_DRM_FOURCC_EXT, drm_format,
 		EGL_DMA_BUF_PLANE0_FD_EXT, fd,
-		EGL_DMA_BUF_PLANE0_OFFSET_EXT, 0,
+		EGL_DMA_BUF_PLANE0_OFFSET_EXT, (EGLint)eglImage.offset_,
 		EGL_DMA_BUF_PLANE0_PITCH_EXT, (EGLint)eglImage.stride_,
 		EGL_DMA_BUF_PLANE0_MODIFIER_LO_EXT, 0,
 		EGL_DMA_BUF_PLANE0_MODIFIER_HI_EXT, 0,

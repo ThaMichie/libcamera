@@ -7,6 +7,7 @@ shader_files = files([
     'bayer_unpacked.frag',
     'bayer_unpacked.vert',
     'identity.vert',
+    'rgb_to_yuv.frag',
 ])
 
 # Generate header from shaders
