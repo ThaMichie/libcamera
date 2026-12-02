@@ -8,8 +8,10 @@
 #include "camera_hal_manager.h"
 
 #include <libcamera/base/log.h>
+#include <libcamera/base/utils.h>
 
 #include <libcamera/camera.h>
+#include <libcamera/logging.h>
 #include <libcamera/property_ids.h>
 
 #include "camera_device.h"
@@ -46,6 +48,15 @@ CameraHalManager *CameraHalManager::instance()
 
 int CameraHalManager::init()
 {
+#if defined(__ANDROID__)
+	/*
+	 * A HAL's stderr goes nowhere on Android: log to syslog, which bionic
+	 * sends to logcat, unless a log file was asked for.
+	 */
+	if (!utils::secure_getenv("LIBCAMERA_LOG_FILE"))
+		logSetTarget(LoggingTargetSyslog);
+#endif
+
 	cameraManager_ = std::make_unique<CameraManager>();
 
 	/*
