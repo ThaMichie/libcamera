@@ -541,6 +541,19 @@ public:
 };
 REGISTER_CAMERA_SENSOR_HELPER("imx214", CameraSensorHelperImx214)
 
+class CameraSensorHelperImx208 : public CameraSensorHelper
+{
+public:
+	CameraSensorHelperImx208()
+	{
+		/* 64 at 10 bits, as the other Sony sensors; not from a datasheet. */
+		blackLevel_ = 4096;
+		/* SMIA analogue gain code (0x0204): gain = 256 / (256 - code). */
+		gain_ = AnalogueGainLinear{ 0, 256, -1, 256 };
+	}
+};
+REGISTER_CAMERA_SENSOR_HELPER("imx208", CameraSensorHelperImx208)
+
 class CameraSensorHelperImx219 : public CameraSensorHelper
 {
 public:
