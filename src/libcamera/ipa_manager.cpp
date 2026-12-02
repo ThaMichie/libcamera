@@ -311,6 +311,24 @@ bool IPAManager::isSignatureValid([[maybe_unused]] IPAModule *ipa) const
 		<< (valid ? "valid" : "not valid");
 
 	return valid;
+#elif defined(LIBCAMERA_IPA_TRUST_INSTALLED_MODULES)
+	/*
+	 * Builds that can't sign IPA modules (Android's build system) but
+	 * install them to a read-only, integrity-checked partition (Android's
+	 * verified boot) trust the modules found in the installed module
+	 * directory, as if they were signed. Modules found elsewhere, through
+	 * LIBCAMERA_IPA_MODULE_PATH, are isolated.
+	 */
+	const std::string &path = ipa->path();
+	const std::string dir = std::string(IPA_MODULE_DIR) + "/";
+	bool trusted = path.compare(0, dir.size(), dir) == 0 &&
+		       path.find("/../") == std::string::npos;
+
+	LOG(IPAManager, Debug)
+		<< "IPA module " << path << " is "
+		<< (trusted ? "installed, trusted" : "not installed, isolated");
+
+	return trusted;
 #else
 	return false;
 #endif
