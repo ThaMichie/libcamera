@@ -43,13 +43,13 @@ public:
 			 bool enableInputMemcpy);
 
 	void configure(unsigned int yStart, unsigned int yEnd);
-	void process(uint32_t frame, const uint8_t *src, uint8_t *dst);
+	void process(uint32_t frame, const uint8_t *src, uint8_t *dst, uint8_t *dstUV);
 
 private:
 	void setupInputMemcpy(const uint8_t *linePointers[]);
 	void shiftLinePointers(const uint8_t *linePointers[], const uint8_t *src);
 	void memcpyNextLine(const uint8_t *linePointers[]);
-	void process2(uint32_t frame, const uint8_t *src, uint8_t *dst);
+	void process2(uint32_t frame, const uint8_t *src, uint8_t *dst, uint8_t *dstUV);
 	void process4(uint32_t frame, const uint8_t *src, uint8_t *dst);
 
 	/* Max. supported Bayer pattern height is 4, debayering this requires 5 lines */
@@ -63,6 +63,8 @@ private:
 	unsigned int lineBufferPadding_;
 	unsigned int lineBufferIndex_;
 	std::vector<uint8_t> lineBuffers_[kMaxLineBuffers];
+	/* Two RGB888 lines, the input of the YUV 4:2:0 conversion */
+	std::vector<uint8_t> rgbLines_[2];
 	bool enableInputMemcpy_;
 };
 
@@ -438,7 +440,9 @@ int DebayerCpu::getInputConfig(PixelFormat inputFormat, DebayerInputConfig &conf
 						   formats::ARGB8888,
 						   formats::BGR888,
 						   formats::XBGR8888,
-						   formats::ABGR8888 };
+						   formats::ABGR8888,
+						   formats::NV12,
+						   formats::NV21 };
 
 	if ((bayerFormat.bitDepth == 8 || bayerFormat.bitDepth == 10 || bayerFormat.bitDepth == 12) &&
 	    bayerFormat.packing == BayerFormat::Packing::None &&
@@ -519,6 +523,8 @@ int DebayerCpu::setDebayerFunctions(PixelFormat inputFormat,
 
 	xShift_ = 0;
 	swapRedBlueGains_ = false;
+	yuvOutput_ = false;
+	yuvSwapUV_ = false;
 
 	auto invalidFmt = []() -> int {
 		LOG(Debayer, Error) << "Unsupported input output format combination";
@@ -526,6 +532,13 @@ int DebayerCpu::setDebayerFunctions(PixelFormat inputFormat,
 	};
 
 	switch (outputFormat) {
+	case formats::NV21:
+		yuvSwapUV_ = true;
+		[[fallthrough]];
+	case formats::NV12:
+		/* Debayer to RGB888 lines, converted to YUV two lines at a time */
+		yuvOutput_ = true;
+		break;
 	case formats::XRGB8888:
 	case formats::ARGB8888:
 		addAlphaByte = true;
@@ -734,6 +747,9 @@ void DebayerCpuThread::configure(unsigned int yStart, unsigned int yEnd)
 		for (unsigned int i = 0; i <= inputConfig.patternSize.height; i++)
 			lineBuffers_[i].resize(lineBufferLength_);
 	}
+
+	for (std::vector<uint8_t> &line : rgbLines_)
+		line.resize(debayer_->yuvOutput_ ? debayer_->window_.width * 3 : 0);
 }
 
 /*
@@ -816,9 +832,11 @@ void DebayerCpuThread::memcpyNextLine(const uint8_t *linePointers[])
  * \brief Process part of the image assigned to this debayer thread
  * \param[in] frame The frame number
  * \param[in] src The source buffer
- * \param[in] dst The destination buffer
+ * \param[in] dst The destination buffer (the luma plane for YUV output)
+ * \param[in] dstUV The chroma plane for YUV output, nullptr otherwise
  */
-void DebayerCpuThread::process(uint32_t frame, const uint8_t *src, uint8_t *dst)
+void DebayerCpuThread::process(uint32_t frame, const uint8_t *src, uint8_t *dst,
+			       uint8_t *dstUV)
 {
 	Rectangle &window = debayer_->window_;
 
@@ -827,9 +845,12 @@ void DebayerCpuThread::process(uint32_t frame, const uint8_t *src, uint8_t *dst)
 	       window.x * debayer_->inputConfig_.bpp / 8;
 	/* Adjust dst for yStart_ */
 	dst += yStart_ * debayer_->outputConfig_.stride;
+	/* yStart_ is even: configure() splits the window in pattern heights */
+	if (dstUV)
+		dstUV += yStart_ / 2 * debayer_->outputConfig_.stride;
 
 	if (debayer_->inputConfig_.patternSize.height == 2)
-		process2(frame, src, dst);
+		process2(frame, src, dst, dstUV);
 	else
 		process4(frame, src, dst);
 
@@ -839,7 +860,8 @@ void DebayerCpuThread::process(uint32_t frame, const uint8_t *src, uint8_t *dst)
 	debayer_->workPendingCv_.notify_one();
 }
 
-void DebayerCpuThread::process2(uint32_t frame, const uint8_t *src, uint8_t *dst)
+void DebayerCpuThread::process2(uint32_t frame, const uint8_t *src, uint8_t *dst,
+				uint8_t *dstUV)
 {
 	unsigned int outputStride = debayer_->outputConfig_.stride;
 	unsigned int inputStride = debayer_->inputConfig_.stride;
@@ -847,6 +869,20 @@ void DebayerCpuThread::process2(uint32_t frame, const uint8_t *src, uint8_t *dst
 	unsigned int yEnd = yEnd_;
 	/* Holds [0] previous- [1] current- [2] next-line */
 	const uint8_t *linePointers[3];
+	/*
+	 * For YUV output the two debayered lines of a pair go to rgbLines_,
+	 * then become two luma lines at dst and one chroma line at dstUV.
+	 */
+	const bool yuv = dstUV != nullptr;
+	auto line0 = [&]() { return yuv ? rgbLines_[0].data() : dst; };
+	auto line1 = [&]() { return yuv ? rgbLines_[1].data() : dst; };
+	auto finishPair = [&]() {
+		if (!yuv)
+			return;
+		debayer_->rgbToYuv420(rgbLines_[0].data(), rgbLines_[1].data(),
+				      dst - 2 * outputStride, dst - outputStride, dstUV);
+		dstUV += outputStride;
+	};
 
 	/* [x] becomes [x - 1] after initial shiftLinePointers() call */
 	if (window.y + yStart_) {
@@ -877,31 +913,33 @@ void DebayerCpuThread::process2(uint32_t frame, const uint8_t *src, uint8_t *dst
 		shiftLinePointers(linePointers, src);
 		memcpyNextLine(linePointers);
 		debayer_->stats_->processLine0(frame, y, linePointers, threadIndex_);
-		debayer_->debayer0(dst, linePointers);
+		debayer_->debayer0(line0(), linePointers);
 		src += inputStride;
 		dst += outputStride;
 
 		shiftLinePointers(linePointers, src);
 		memcpyNextLine(linePointers);
-		debayer_->debayer1(dst, linePointers);
+		debayer_->debayer1(line1(), linePointers);
 		src += inputStride;
 		dst += outputStride;
+		finishPair();
 	}
 
 	if (window.y == 0 && yEnd_ == window.height) {
 		shiftLinePointers(linePointers, src);
 		memcpyNextLine(linePointers);
 		debayer_->stats_->processLine0(frame, yEnd, linePointers, threadIndex_);
-		debayer_->debayer0(dst, linePointers);
+		debayer_->debayer0(line0(), linePointers);
 		src += inputStride;
 		dst += outputStride;
 
 		shiftLinePointers(linePointers, src);
 		/* next line may point outside of src, use prev. */
 		linePointers[2] = linePointers[0];
-		debayer_->debayer1(dst, linePointers);
+		debayer_->debayer1(line1(), linePointers);
 		src += inputStride;
 		dst += outputStride;
+		finishPair();
 	}
 }
 
@@ -1046,6 +1084,46 @@ void DebayerCpu::updateLookupTables(const DebayerParams &params)
 	params_ = params;
 }
 
+/*
+ * Convert two RGB888 lines (bytes B, G, R as the debayer functions write them)
+ * to two luma lines and one line of interleaved chroma, U first (NV12) or V
+ * first (NV21). Full-range BT.601 (sYCC, JFIF): what the simple pipeline handler
+ * reports for YUV formats and what JPEG encoders expect. Chroma is the mean of
+ * each 2x2 block. Coefficients in 8-bit fixed point.
+ */
+void DebayerCpu::rgbToYuv420(const uint8_t *rgb0, const uint8_t *rgb1,
+			     uint8_t *y0, uint8_t *y1, uint8_t *uv) const
+{
+	const unsigned int uIndex = yuvSwapUV_ ? 1 : 0;
+	const unsigned int vIndex = yuvSwapUV_ ? 0 : 1;
+
+	auto luma = [](int r, int g, int b) -> uint8_t {
+		return (77 * r + 150 * g + 29 * b + 128) >> 8;
+	};
+
+	for (unsigned int x = 0; x < window_.width; x += 2) {
+		const uint8_t *a = rgb0 + x * 3;
+		const uint8_t *b = rgb1 + x * 3;
+
+		y0[x] = luma(a[2], a[1], a[0]);
+		y0[x + 1] = luma(a[5], a[4], a[3]);
+		y1[x] = luma(b[2], b[1], b[0]);
+		y1[x + 1] = luma(b[5], b[4], b[3]);
+
+		/* Sums over the 2x2 block, at most 1020 each */
+		const int bs = a[0] + a[3] + b[0] + b[3];
+		const int gs = a[1] + a[4] + b[1] + b[4];
+		const int rs = a[2] + a[5] + b[2] + b[5];
+
+		/* (sum / 4) in 8-bit fixed point = >> 10; +128 offset, rounded */
+		const int u = (-43 * rs - 85 * gs + 128 * bs + (128 << 10) + 512) >> 10;
+		const int v = (128 * rs - 107 * gs - 21 * bs + (128 << 10) + 512) >> 10;
+
+		uv[x + uIndex] = std::clamp(u, 0, 255);
+		uv[x + vIndex] = std::clamp(v, 0, 255);
+	}
+}
+
 void DebayerCpu::process(uint32_t frame, FrameBuffer *input, FrameBuffer *output, const DebayerParams &params)
 {
 	bench_.startFrame();
@@ -1070,6 +1148,25 @@ void DebayerCpu::process(uint32_t frame, FrameBuffer *input, FrameBuffer *output
 		return;
 	}
 
+	/*
+	 * The chroma plane of YUV output: a plane of its own, or (single-plane
+	 * buffer) right after the luma plane.
+	 */
+	uint8_t *dstUV = nullptr;
+	if (yuvOutput_) {
+		const size_t lumaSize = outputConfig_.stride * window_.height;
+		const size_t chromaSize = outputConfig_.stride * window_.height / 2;
+		if (out.planes().size() >= 2 && out.planes()[1].size() >= chromaSize) {
+			dstUV = out.planes()[1].data();
+		} else if (out.planes()[0].size() >= lumaSize + chromaSize) {
+			dstUV = out.planes()[0].data() + lumaSize;
+		} else {
+			LOG(Debayer, Error) << "YUV output buffer too small";
+			metadata.status = FrameMetadata::FrameError;
+			return;
+		}
+	}
+
 	stats_->startFrame(frame);
 
 	workPendingMutex_.lock();
@@ -1079,7 +1176,8 @@ void DebayerCpu::process(uint32_t frame, FrameBuffer *input, FrameBuffer *output
 	for (auto &thread : threads_)
 		thread->invokeMethod(&DebayerCpuThread::process,
 				     ConnectionTypeQueued, frame,
-				     in.planes()[0].data(), out.planes()[0].data());
+				     in.planes()[0].data(), out.planes()[0].data(),
+				     dstUV);
 
 	{
 		MutexLocker locker(workPendingMutex_);
@@ -1088,7 +1186,8 @@ void DebayerCpu::process(uint32_t frame, FrameBuffer *input, FrameBuffer *output
 		});
 	}
 
-	metadata.planes()[0].bytesused = out.planes()[0].size();
+	for (unsigned int i = 0; i < metadata.planes().size() && i < out.planes().size(); i++)
+		metadata.planes()[i].bytesused = out.planes()[i].size();
 
 	dmaSyncers.clear();
 

@@ -128,6 +128,8 @@ private:
 				bool ccmEnabled);
 	void updateGammaTable(const DebayerParams &params);
 	void updateLookupTables(const DebayerParams &params);
+	void rgbToYuv420(const uint8_t *rgb0, const uint8_t *rgb1,
+			 uint8_t *y0, uint8_t *y1, uint8_t *uv) const;
 
 	static constexpr unsigned int kRGBLookupSize = 256;
 	static constexpr unsigned int kGammaLookupSize = 1024;
@@ -154,6 +156,13 @@ private:
 	debayerFn debayer2_;
 	debayerFn debayer3_;
 	Rectangle window_;
+	/*
+	 * Semi-planar YUV 4:2:0 output (NV12, NV21): the debayer functions
+	 * write RGB888 lines to a per-thread buffer, which rgbToYuv420()
+	 * converts two lines at a time.
+	 */
+	bool yuvOutput_ = false;
+	bool yuvSwapUV_ = false;
 	std::unique_ptr<SwStatsCpu> stats_;
 	unsigned int xShift_; /* Offset of 0/1 applied to window_.x */
 
