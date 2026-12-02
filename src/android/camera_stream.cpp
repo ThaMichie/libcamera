@@ -182,9 +182,16 @@ int CameraStream::process(Camera3RequestDescriptor::StreamBuffer *streamBuffer)
 		streamBuffer->fence.reset();
 	}
 
+	/*
+	 * A YUV stream may be scaled from a larger source stream: its buffer
+	 * has the size of the Android stream, not of the libcamera one.
+	 */
 	const StreamConfiguration &output = configuration();
+	Size size = output.size;
+	if (camera3Stream_->format != HAL_PIXEL_FORMAT_BLOB)
+		size = Size(camera3Stream_->width, camera3Stream_->height);
 	streamBuffer->dstBuffer = std::make_unique<CameraBuffer>(
-		*streamBuffer->camera3Buffer, output.pixelFormat, output.size,
+		*streamBuffer->camera3Buffer, output.pixelFormat, size,
 		PROT_READ | PROT_WRITE);
 	if (!streamBuffer->dstBuffer->isValid()) {
 		LOG(HAL, Error) << "Failed to create destination buffer";

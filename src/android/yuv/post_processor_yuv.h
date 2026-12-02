@@ -27,6 +27,8 @@ private:
 			      const libcamera::StreamConfiguration &outCfg);
 
 	libcamera::Size sourceSize_;
+	/* The centred part of the source with the destination's aspect ratio */
+	libcamera::Rectangle sourceCrop_;
 	libcamera::Size destinationSize_;
 	unsigned int sourceLength_[2] = {};
 	unsigned int destinationLength_[2] = {};

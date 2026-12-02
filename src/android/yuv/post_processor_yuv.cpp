@@ -7,6 +7,9 @@
 
 #include "post_processor_yuv.h"
 
+#include <algorithm>
+#include <stdint.h>
+
 #include <libyuv/scale.h>
 
 #include <libcamera/base/log.h>
@@ -66,15 +69,25 @@ void PostProcessorYuv::process(Camera3RequestDescriptor::StreamBuffer *streamBuf
 		return;
 	}
 
-	int ret = libyuv::NV12Scale(sourceMapped.planes()[0].data(),
-				    sourceStride_[0],
-				    sourceMapped.planes()[1].data(),
-				    sourceStride_[1],
-				    sourceSize_.width, sourceSize_.height,
+	/* sourceCrop_ has even coordinates: chroma is subsampled by 2 */
+	const uint8_t *srcY = sourceMapped.planes()[0].data() +
+			      sourceCrop_.y * sourceStride_[0] + sourceCrop_.x;
+	const uint8_t *srcUV = sourceMapped.planes()[1].data() +
+			       sourceCrop_.y / 2 * sourceStride_[1] + sourceCrop_.x;
+
+	/* The buffer's own strides when its backend knows them (padded lines) */
+	const unsigned int dstStrideY = destination->stride(0) ? destination->stride(0)
+							       : destinationStride_[0];
+	const unsigned int dstStrideUV = destination->stride(1) ? destination->stride(1)
+								: destinationStride_[1];
+
+	int ret = libyuv::NV12Scale(srcY, sourceStride_[0],
+				    srcUV, sourceStride_[1],
+				    sourceCrop_.width, sourceCrop_.height,
 				    destination->plane(0).data(),
-				    destinationStride_[0],
+				    dstStrideY,
 				    destination->plane(1).data(),
-				    destinationStride_[1],
+				    dstStrideUV,
 				    destinationSize_.width,
 				    destinationSize_.height,
 				    libyuv::FilterMode::kFilterBilinear);
@@ -132,6 +145,24 @@ void PostProcessorYuv::calculateLengths(const StreamConfiguration &inCfg,
 {
 	sourceSize_ = inCfg.size;
 	destinationSize_ = outCfg.size;
+
+	/*
+	 * Crop the source to the destination's aspect ratio, centred, so that
+	 * scaling doesn't distort the picture (a 16:9 preview from a 4:3
+	 * source). Even sizes and offsets keep the chroma samples aligned.
+	 */
+	Size crop = sourceSize_;
+	const uint64_t srcW = sourceSize_.width, srcH = sourceSize_.height;
+	const uint64_t dstW = destinationSize_.width, dstH = destinationSize_.height;
+	if (dstW && dstH) {
+		if (srcW * dstH > srcH * dstW)
+			crop.width = std::min<uint64_t>(srcW, srcH * dstW / dstH) & ~1u;
+		else
+			crop.height = std::min<uint64_t>(srcH, srcW * dstH / dstW) & ~1u;
+	}
+	sourceCrop_ = Rectangle(((sourceSize_.width - crop.width) / 2) & ~1u,
+				((sourceSize_.height - crop.height) / 2) & ~1u,
+				crop);
 
 	const PixelFormatInfo &nv12Info = PixelFormatInfo::info(formats::NV12);
 	for (unsigned int i = 0; i < 2; i++) {
