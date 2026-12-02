@@ -49,13 +49,15 @@ public:
 	}
 
 	std::unique_ptr<HALFrameBuffer>
-	allocate(int halPixelFormat, const libcamera::Size &size, uint32_t usage);
+	allocate(int halPixelFormat, const libcamera::Size &size, uint32_t usage,
+		 unsigned int stride);
 };
 
 std::unique_ptr<HALFrameBuffer>
 PlatformFrameBufferAllocator::Private::allocate(int halPixelFormat,
 						const libcamera::Size &size,
-						uint32_t usage)
+						uint32_t usage,
+						[[maybe_unused]] unsigned int stride)
 {
 	cros::ScopedBufferHandle scopedHandle =
 		cros::CameraBufferManager::AllocateScopedBuffer(

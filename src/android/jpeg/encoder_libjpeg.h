@@ -38,6 +38,8 @@ private:
 	struct jpeg_error_mgr jerr_;
 
 	const libcamera::PixelFormatInfo *pixelFormatInfo_;
+	/* Line length of the source planes, from the stream configuration */
+	unsigned int stride_;
 
 	bool nv_;
 	bool nvSwap_;

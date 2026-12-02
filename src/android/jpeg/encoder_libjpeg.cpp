@@ -98,6 +98,8 @@ int EncoderLibJpeg::configure(const StreamConfiguration &cfg)
 	jpeg_set_defaults(&compress_);
 
 	pixelFormatInfo_ = &info.pixelFormatInfo;
+	stride_ = cfg.stride ? cfg.stride
+			     : pixelFormatInfo_->stride(compress_.image_width, 0);
 
 	nv_ = pixelFormatInfo_->numPlanes() == 2;
 	nvSwap_ = info.nvSwap;
@@ -135,10 +137,12 @@ void EncoderLibJpeg::compressNV(const std::vector<std::span<uint8_t>> &planes)
 	 * Possible hints at:
 	 * https://sourceforge.net/p/libjpeg/mailman/message/30815123/
 	 */
-	unsigned int y_stride = pixelFormatInfo_->stride(compress_.image_width, 0);
-	unsigned int c_stride = pixelFormatInfo_->stride(compress_.image_width, 1);
+	/* Both NV planes have the configured line length */
+	unsigned int y_stride = stride_;
+	unsigned int c_stride = stride_;
 
-	unsigned int horzSubSample = 2 * compress_.image_width / c_stride;
+	unsigned int horzSubSample = 2 * compress_.image_width /
+				     pixelFormatInfo_->stride(compress_.image_width, 1);
 	unsigned int vertSubSample = pixelFormatInfo_->planes[1].verticalSubSampling;
 
 	unsigned int c_inc = horzSubSample == 1 ? 2 : 0;

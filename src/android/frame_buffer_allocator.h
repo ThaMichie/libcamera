@@ -31,9 +31,14 @@ public:
 	 * FrameBuffer owns the underlying buffer. Returns nullptr on failure.
 	 * Note: The returned FrameBuffer needs to be destroyed before
 	 * PlatformFrameBufferAllocator is destroyed.
+	 *
+	 * A non-zero stride asks for that line length in bytes, the one the
+	 * libcamera stream the buffer is for was configured with; backends
+	 * that allocate through gralloc may ignore it.
 	 */
 	std::unique_ptr<HALFrameBuffer> allocate(
-		int halPixelFormat, const libcamera::Size &size, uint32_t usage);
+		int halPixelFormat, const libcamera::Size &size, uint32_t usage,
+		unsigned int stride = 0);
 };
 
 #define PUBLIC_FRAME_BUFFER_ALLOCATOR_IMPLEMENTATION			\
@@ -48,9 +53,10 @@ PlatformFrameBufferAllocator::~PlatformFrameBufferAllocator()		\
 std::unique_ptr<HALFrameBuffer> 					\
 PlatformFrameBufferAllocator::allocate(int halPixelFormat,		\
 				       const libcamera::Size &size,	\
-				       uint32_t usage)			\
+				       uint32_t usage,			\
+				       unsigned int stride)		\
 {									\
-	return _d()->allocate(halPixelFormat, size, usage);		\
+	return _d()->allocate(halPixelFormat, size, usage, stride);	\
 }
 
 #endif /* __ANDROID_FRAME_BUFFER_ALLOCATOR_H__ */

@@ -48,7 +48,8 @@ public:
 	}
 
 	std::unique_ptr<HALFrameBuffer>
-	allocate(int halPixelFormat, const libcamera::Size &size, uint32_t usage);
+	allocate(int halPixelFormat, const libcamera::Size &size, uint32_t usage,
+		 unsigned int stride);
 
 private:
 	const CameraDevice *const cameraDevice_;
@@ -58,7 +59,8 @@ private:
 std::unique_ptr<HALFrameBuffer>
 PlatformFrameBufferAllocator::Private::allocate(int halPixelFormat,
 						const libcamera::Size &size,
-						[[maybe_unused]] uint32_t usage)
+						[[maybe_unused]] uint32_t usage,
+						unsigned int stride)
 {
 	if (!allocator_.isValid())
 		return nullptr;
@@ -72,12 +74,19 @@ PlatformFrameBufferAllocator::Private::allocate(int halPixelFormat,
 	}
 
 	/*
-	 * Planes stored contiguously, lines aligned to 8 bytes: the layout the
-	 * software ISP computes for its output (and that StreamConfiguration
-	 * stride reports), so that libcamera and the post-processors agree.
+	 * Planes stored contiguously with the line length of the libcamera
+	 * stream (8-byte aligned lines without one), the layout libcamera
+	 * writes and the post-processors read.
 	 */
-	constexpr unsigned int kAlign = 8;
-	const size_t frameSize = info.frameSize(size, kAlign);
+	std::vector<unsigned int> planeSizes;
+	size_t frameSize = 0;
+	for (unsigned int i = 0; i < info.numPlanes(); i++) {
+		/* Semi-planar formats have one line length for both planes */
+		unsigned int planeSize = stride ? info.planeSize(size.height, i, stride)
+						: info.planeSize(size, i, 8);
+		planeSizes.push_back(planeSize);
+		frameSize += planeSize;
+	}
 
 	UniqueFD fd = allocator_.alloc("libcamera-hal", frameSize);
 	if (!fd.isValid()) {
@@ -91,7 +100,7 @@ PlatformFrameBufferAllocator::Private::allocate(int halPixelFormat,
 	for (auto [i, plane] : utils::enumerate(planes)) {
 		plane.fd = sharedFd;
 		plane.offset = offset;
-		plane.length = info.planeSize(size, i, kAlign);
+		plane.length = planeSizes[i];
 		offset += plane.length;
 	}
 

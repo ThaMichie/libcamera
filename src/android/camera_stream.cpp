@@ -230,7 +230,8 @@ FrameBuffer *CameraStream::getBuffer()
 		 */
 		auto frameBuffer = allocator_->allocate(HAL_PIXEL_FORMAT_YCBCR_420_888,
 							configuration().size,
-							camera3Stream_->usage);
+							camera3Stream_->usage,
+							configuration().stride);
 		allocatedBuffers_.push_back(std::move(frameBuffer));
 		buffers_.emplace_back(allocatedBuffers_.back().get());
 	}
