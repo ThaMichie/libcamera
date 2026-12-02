@@ -33,6 +33,7 @@
 #include <libcamera/property_ids.h>
 #include <libcamera/stream.h>
 
+#include "libcamera/internal/bayer_format.h"
 #include "libcamera/internal/camera.h"
 #include "libcamera/internal/camera_manager.h"
 #include "libcamera/internal/camera_sensor.h"
@@ -367,6 +368,7 @@ public:
 
 private:
 	void tryPipeline(unsigned int code, const Size &size);
+	V4L2VideoDevice::Formats captureFormats(unsigned int code);
 	static std::vector<const MediaPad *> routedSourcePads(MediaPad *sink);
 
 	void tryCompleteRequest(Request *request);
@@ -686,6 +688,38 @@ int SimpleCameraData::init()
 }
 
 /*
+ * List the video node formats that can carry the media bus code \a code.
+ *
+ * A video node that advertises V4L2_CAP_IO_MC filters its formats by media bus
+ * code itself. Video-node-centric devices (tegra-video, for instance) can't,
+ * and V4L2VideoDevice::formats() refuses a code for them: list all their
+ * formats and keep the ones with the Bayer order, bit depth and packing of the
+ * code.
+ */
+V4L2VideoDevice::Formats SimpleCameraData::captureFormats(unsigned int code)
+{
+	if (video_->caps().hasMediaController())
+		return video_->formats(code);
+
+	const BayerFormat &bayer = BayerFormat::fromMbusCode(code);
+	if (!bayer.isValid()) {
+		LOG(SimplePipeline, Debug)
+			<< "Media bus code " << utils::hex(code, 4)
+			<< " is not Bayer, and " << video_->deviceNode()
+			<< " can't filter formats by code";
+		return {};
+	}
+
+	V4L2VideoDevice::Formats formats;
+	for (auto &[v4l2Format, sizes] : video_->formats()) {
+		if (BayerFormat::fromV4L2PixelFormat(v4l2Format) == bayer)
+			formats.emplace(v4l2Format, std::move(sizes));
+	}
+
+	return formats;
+}
+
+/*
  * Generate a list of supported pipeline configurations for a sensor media bus
  * code and size.
  *
@@ -715,7 +749,7 @@ void SimpleCameraData::tryPipeline(unsigned int code, const Size &size)
 		return;
 	}
 
-	V4L2VideoDevice::Formats videoFormats = video_->formats(format.code);
+	V4L2VideoDevice::Formats videoFormats = captureFormats(format.code);
 
 	LOG(SimplePipeline, Debug)
 		<< "Adding configuration for " << format.size
