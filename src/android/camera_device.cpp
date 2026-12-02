@@ -57,6 +57,102 @@ struct Camera3StreamConfig {
 };
 
 /*
+ * Produce every Android stream from a single libcamera stream, for cameras that
+ * can't produce the requested set of streams themselves, such as the simple
+ * pipeline handler with the software ISP (one processed stream).
+ *
+ * The libcamera stream is NV12 at the smallest size that covers every requested
+ * stream. Its own Android stream, if one has that size, is filled directly; the
+ * other YUV streams are scaled (and cropped to their aspect ratio) from it by
+ * the YUV post-processor, and the JPEG stream is encoded from it, which needs
+ * the JPEG stream to have that size. Without an Android stream of that size the
+ * JPEG stream becomes the internal source stream.
+ *
+ * With copyAll, no Android buffer is given to libcamera: the libcamera stream
+ * uses internal buffers and every Android stream is post-processed from them.
+ * This is for platforms where the layout of Android's buffers isn't known
+ * before they are mapped (see the 'android' platform backend).
+ *
+ * Return true if the configurations were merged, false if they can't be (raw
+ * streams, a JPEG stream smaller than another stream, or no stream of the
+ * covering size).
+ */
+bool mergeCamera3StreamConfigs(std::vector<Camera3StreamConfig> &configs,
+			       const camera3_stream_t *jpegStream, bool copyAll)
+{
+	Size size;
+	for (const Camera3StreamConfig &config : configs) {
+		if (config.config.pixelFormat != formats::NV12)
+			return false;
+		size.width = std::max(size.width, config.config.size.width);
+		size.height = std::max(size.height, config.config.size.height);
+	}
+
+	auto hasSize = [&size](const camera3_stream_t *stream) {
+		return stream->width == size.width && stream->height == size.height;
+	};
+
+	if (jpegStream && !hasSize(jpegStream))
+		return false;
+
+	Camera3StreamConfig merged;
+	merged.config.size = size;
+	merged.config.pixelFormat = formats::NV12;
+
+	/*
+	 * The source: the JPEG stream if there is one (always internal), else
+	 * a YUV stream of the covering size, direct unless copyAll.
+	 */
+	std::vector<Camera3StreamConfig::Camera3Stream> others;
+	if (jpegStream)
+		merged.streams.push_back({ const_cast<camera3_stream_t *>(jpegStream),
+					   CameraStream::Type::Internal });
+
+	for (const Camera3StreamConfig &config : configs) {
+		for (const auto &stream : config.streams) {
+			if (stream.stream == jpegStream)
+				continue;
+
+			if (merged.streams.empty() && hasSize(stream.stream))
+				merged.streams.push_back({ stream.stream,
+							   copyAll ? CameraStream::Type::Internal
+								   : CameraStream::Type::Direct });
+			else
+				others.push_back({ stream.stream,
+						   CameraStream::Type::Mapped });
+		}
+	}
+
+	if (merged.streams.empty())
+		return false;
+
+	/*
+	 * Streams produced in software are written by the CPU, and a direct
+	 * source is read by it.
+	 */
+	Camera3StreamConfig::Camera3Stream &source = merged.streams[0];
+	if (source.type == CameraStream::Type::Direct) {
+		if (!others.empty())
+			source.stream->usage |= GRALLOC_USAGE_SW_READ_OFTEN;
+	} else {
+		source.stream->usage |= GRALLOC_USAGE_SW_WRITE_OFTEN;
+	}
+	for (auto &stream : others) {
+		stream.stream->usage |= GRALLOC_USAGE_SW_WRITE_OFTEN;
+		merged.streams.push_back(stream);
+	}
+
+	LOG(HAL, Info) << "Producing " << merged.streams.size()
+		       << " streams from one " << merged.config.toString()
+		       << " stream";
+
+	configs.clear();
+	configs.push_back(std::move(merged));
+
+	return true;
+}
+
+/*
  * Reorder the configurations so that libcamera::Camera can accept them as much
  * as possible. The sort rule is as follows.
  * 1.) The configuration for NV12 request whose resolution is the largest.
@@ -704,6 +800,28 @@ int CameraDevice::configureStreams(camera3_stream_configuration_t *stream_list)
 		streamConfigs[index].streams.push_back({ jpegStream, type });
 	}
 
+	/*
+	 * If the camera can't produce these libcamera streams, try to produce
+	 * all the Android streams from one. Platforms that can't hand Android
+	 * buffers to libcamera always do so.
+	 */
+#if defined(LIBCAMERA_ANDROID_COPY_STREAMS)
+	constexpr bool copyAll = true;
+#else
+	constexpr bool copyAll = false;
+#endif
+	if (copyAll) {
+		mergeCamera3StreamConfigs(streamConfigs, jpegStream, true);
+	} else if (streamConfigs.size() > 1) {
+		std::unique_ptr<CameraConfiguration> trial =
+			camera_->generateConfiguration();
+		for (const Camera3StreamConfig &streamConfig : streamConfigs)
+			trial->addConfiguration(streamConfig.config);
+
+		if (trial->validate() != CameraConfiguration::Valid)
+			mergeCamera3StreamConfigs(streamConfigs, jpegStream, false);
+	}
+
 	sortCamera3StreamConfigs(streamConfigs, jpegStream);
 	for (const auto &streamConfig : streamConfigs) {
 		config->addConfiguration(streamConfig.config);
@@ -721,9 +839,11 @@ int CameraDevice::configureStreams(camera3_stream_configuration_t *stream_list)
 			 * optional set of Mapped streams derived from the
 			 * Direct stream. Cache the Direct stream pointer, to
 			 * be used when constructing the subsequent mapped
-			 * streams.
+			 * streams. An Internal stream can be the source too
+			 * (see mergeCamera3StreamConfigs()).
 			 */
-			if (stream.type == CameraStream::Type::Direct)
+			if (stream.type == CameraStream::Type::Direct ||
+			    stream.type == CameraStream::Type::Internal)
 				sourceStream = &streams_.back();
 		}
 	}
