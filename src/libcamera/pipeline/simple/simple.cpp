@@ -1448,13 +1448,19 @@ CameraConfiguration::Status SimpleCameraConfiguration::validate()
 			cfg.frameSize = format.planes[0].size;
 		}
 
+		/*
+		 * An unset buffer count (0) is filled in with the default, like
+		 * an unset color space above: that is assigning an unspecified
+		 * value, not adjusting a requested one, so it doesn't set the
+		 * status to Adjusted.
+		 */
 		const unsigned int bufferCount = cfg.bufferCount;
 		if (!bufferCount)
 			cfg.bufferCount = kNumBuffersDefault;
 		else if (bufferCount > kNumBuffersMax)
 			cfg.bufferCount = kNumBuffersMax;
 
-		if (cfg.bufferCount != bufferCount) {
+		if (bufferCount && cfg.bufferCount != bufferCount) {
 			LOG(SimplePipeline, Debug)
 				<< "Adjusting bufferCount from " << bufferCount
 				<< " to " << cfg.bufferCount;
