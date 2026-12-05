@@ -10,6 +10,7 @@
 #include <map>
 #include <memory>
 #include <set>
+#include <utility>
 #include <vector>
 
 #include <libcamera/base/class.h>
@@ -26,7 +27,8 @@ public:
 	CameraCapabilities() = default;
 
 	int initialize(std::shared_ptr<libcamera::Camera> camera,
-		       int orientation, int facing);
+		       int orientation, int facing,
+		       const std::vector<std::pair<libcamera::Size, unsigned int>> &frameRateLimits = {});
 
 	CameraMetadata *staticMetadata() const { return staticMetadata_.get(); }
 	libcamera::PixelFormat toPixelFormat(int format) const;
@@ -72,6 +74,7 @@ private:
 	int orientation_;
 	bool rawStreamAvailable_;
 	int64_t maxFrameDuration_;
+	std::vector<std::pair<libcamera::Size, unsigned int>> frameRateLimits_;
 	camera_metadata_enum_android_info_supported_hardware_level hwLevel_;
 	std::set<camera_metadata_enum_android_request_available_capabilities> capabilities_;
 

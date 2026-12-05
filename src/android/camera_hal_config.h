@@ -9,12 +9,18 @@
 
 #include <map>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include <libcamera/base/class.h>
+
+#include <libcamera/geometry.h>
 
 struct CameraConfigData {
 	int facing = -1;
 	int rotation = -1;
+	/* Highest frame rate per output size: (smallest size it applies to, fps) */
+	std::vector<std::pair<libcamera::Size, unsigned int>> frameRateLimits;
 };
 
 class CameraHalConfig final : public libcamera::Extensible

@@ -402,9 +402,11 @@ void CameraCapabilities::computeHwLevel(
 }
 
 int CameraCapabilities::initialize(std::shared_ptr<Camera> camera,
-				   int orientation, int facing)
+				   int orientation, int facing,
+				   const std::vector<std::pair<Size, unsigned int>> &frameRateLimits)
 {
 	camera_ = camera;
+	frameRateLimits_ = frameRateLimits;
 	orientation_ = orientation;
 	facing_ = facing;
 	rawStreamAvailable_ = false;
@@ -678,9 +680,10 @@ int CameraCapabilities::initializeStreamConfigurations()
 			 * vs performances budget on Intel IPU3-based
 			 * Chromebooks.
 			 *
-			 * \todo This is a platform-specific decision that needs
-			 * to be abstracted and delegated to the configuration
-			 * file.
+			 * The HAL configuration file can lower the cap for the
+			 * output sizes the platform cannot run at 30 FPS, for
+			 * instance because of the software ISP
+			 * (frame_rate_limits).
 			 *
 			 * \todo libcamera only allows to control frame duration
 			 * through the per-request controls::FrameDuration
@@ -691,6 +694,13 @@ int CameraCapabilities::initializeStreamConfigurations()
 			 * to the in-development configuration API rework.
 			 */
 			int64_t minFrameDurationCap = 1e9 / 30.0;
+			for (const auto &[size, fps] : frameRateLimits_) {
+				if (res.width * res.height < size.width * size.height)
+					continue;
+
+				minFrameDurationCap = std::max<int64_t>(minFrameDurationCap,
+									1e9 / fps);
+			}
 			if (minFrameDuration < minFrameDurationCap) {
 				float tolerance =
 					(minFrameDurationCap - minFrameDuration) * 100.0 / minFrameDurationCap;

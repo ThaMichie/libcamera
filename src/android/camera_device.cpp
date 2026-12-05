@@ -473,7 +473,9 @@ int CameraDevice::initialize(const CameraConfigData *cameraConfigData)
 		orientation_ = 0;
 	}
 
-	return capabilities_.initialize(camera_, orientation_, facing_);
+	return capabilities_.initialize(camera_, orientation_, facing_,
+					cameraConfigData ? cameraConfigData->frameRateLimits
+							 : decltype(CameraConfigData::frameRateLimits){});
 }
 
 /*

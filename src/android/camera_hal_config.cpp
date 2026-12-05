@@ -6,6 +6,7 @@
  */
 #include "camera_hal_config.h"
 
+#include <optional>
 #include <stdlib.h>
 #include <string>
 
@@ -33,6 +34,7 @@ private:
 	int parseCameraConfigData(const std::string &cameraId, const ValueNode &);
 	int parseLocation(const ValueNode &, CameraConfigData &cameraConfigData);
 	int parseRotation(const ValueNode &, CameraConfigData &cameraConfigData);
+	int parseFrameRateLimits(const ValueNode &, CameraConfigData &cameraConfigData);
 
 	std::map<std::string, CameraConfigData> *cameras_;
 };
@@ -55,6 +57,9 @@ int CameraHalConfig::Private::parseConfigFile(File &file,
 	 *   "camera0 id":
 	 *     location: value
 	 *     rotation: value
+	 *     frame_rate_limits:
+	 *       - size: [ width, height ]
+	 *         fps: value
 	 *     ...
 	 *
 	 *   "camera1 id":
@@ -106,6 +111,10 @@ int CameraHalConfig::Private::parseCameraConfigData(const std::string &cameraId,
 	if (parseRotation(cameraObject, cameraConfigData))
 		return -EINVAL;
 
+	/* Parse the optional property "frame_rate_limits" */
+	if (parseFrameRateLimits(cameraObject, cameraConfigData))
+		return -EINVAL;
+
 	return 0;
 }
 
@@ -142,6 +151,37 @@ int CameraHalConfig::Private::parseRotation(const ValueNode &cameraObject,
 	}
 
 	cameraConfigData.rotation = rotation;
+	return 0;
+}
+
+/*
+ * frame_rate_limits lists the highest frame rate the platform sustains for the
+ * output sizes that have at least as many pixels as the given size. An output
+ * size covered by several entries takes the lowest of their frame rates.
+ */
+int CameraHalConfig::Private::parseFrameRateLimits(const ValueNode &cameraObject,
+						   CameraConfigData &cameraConfigData)
+{
+	if (!cameraObject.contains("frame_rate_limits"))
+		return 0;
+
+	const ValueNode &limits = cameraObject["frame_rate_limits"];
+	if (!limits.isList()) {
+		LOG(HALConfig, Error) << "frame_rate_limits is not a list";
+		return -EINVAL;
+	}
+
+	for (const ValueNode &limit : limits.asList()) {
+		std::optional<Size> size = limit["size"].get<Size>();
+		std::optional<uint32_t> fps = limit["fps"].get<uint32_t>();
+		if (!size || size->isNull() || !fps || !*fps) {
+			LOG(HALConfig, Error) << "Invalid frame_rate_limits entry";
+			return -EINVAL;
+		}
+
+		cameraConfigData.frameRateLimits.emplace_back(*size, *fps);
+	}
+
 	return 0;
 }
 
