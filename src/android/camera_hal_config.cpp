@@ -86,9 +86,12 @@ int CameraHalConfig::Private::parseConfigFile(File &file,
 	if (!camerasNode.isDictionary())
 		return -EINVAL;
 
+	int index = 0;
 	for (const auto &[cameraId, configData] : camerasNode.asDict()) {
 		if (parseCameraConfigData(cameraId, configData))
 			return -EINVAL;
+
+		(*cameras_)[cameraId].index = index++;
 	}
 
 	return 0;

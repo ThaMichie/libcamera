@@ -21,6 +21,8 @@ struct CameraConfigData {
 	int rotation = -1;
 	/* Highest frame rate per output size: (smallest size it applies to, fps) */
 	std::vector<std::pair<libcamera::Size, unsigned int>> frameRateLimits;
+	/* Position of the camera in the configuration file, from 0 */
+	int index = -1;
 };
 
 class CameraHalConfig final : public libcamera::Extensible

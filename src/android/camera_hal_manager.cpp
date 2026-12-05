@@ -7,6 +7,8 @@
 
 #include "camera_hal_manager.h"
 
+#include <algorithm>
+
 #include <libcamera/base/log.h>
 #include <libcamera/base/utils.h>
 
@@ -108,6 +110,23 @@ CameraHalManager::open(unsigned int id, const hw_module_t *hardwareModule)
 	return { camera, 0 };
 }
 
+/*
+ * Internal cameras described in the configuration file take their position in
+ * the file as ID, so that a camera keeps its ID whatever order the cameras are
+ * found in at start-up. Cameras without an entry are numbered in order of
+ * arrival (they fail later if they are internal).
+ */
+unsigned int CameraHalManager::internalCameraId(const std::string &cameraId) const
+{
+	if (halConfig_.exists()) {
+		const CameraConfigData *data = halConfig_.cameraConfigData(cameraId);
+		if (data && data->index >= 0)
+			return data->index;
+	}
+
+	return numInternalCameras_;
+}
+
 void CameraHalManager::cameraAdded(std::shared_ptr<Camera> cam)
 {
 	unsigned int id;
@@ -140,7 +159,7 @@ void CameraHalManager::cameraAdded(std::shared_ptr<Camera> cam)
 			isCameraExternal = true;
 			id = nextExternalCameraId_;
 		} else {
-			id = numInternalCameras_;
+			id = internalCameraId(cam->id());
 		}
 	}
 
@@ -170,7 +189,7 @@ void CameraHalManager::cameraAdded(std::shared_ptr<Camera> cam)
 	if (isCameraNew && isCameraExternal) {
 		if (cameraConfigData && cameraConfigData->facing != -1) {
 			isCameraExternal = false;
-			id = numInternalCameras_;
+			id = internalCameraId(cam->id());
 		}
 	}
 
@@ -193,10 +212,12 @@ void CameraHalManager::cameraAdded(std::shared_ptr<Camera> cam)
 	if (isCameraNew) {
 		cameraIdsMap_.emplace(cam->id(), id);
 
-		if (isCameraExternal)
+		if (isCameraExternal) {
 			nextExternalCameraId_++;
-		else
+		} else {
 			numInternalCameras_++;
+			internalIdsEnd_ = std::max(internalIdsEnd_, id + 1);
+		}
 	}
 
 	cameras_.emplace_back(std::move(camera));
@@ -252,7 +273,12 @@ CameraDevice *CameraHalManager::cameraDeviceFromHalId(unsigned int id)
 
 unsigned int CameraHalManager::numCameras() const
 {
-	return numInternalCameras_;
+	/*
+	 * Internal camera IDs come from the configuration file and may leave a
+	 * gap when a described camera is missing: count up to the highest one so
+	 * that the cameras present stay reachable.
+	 */
+	return std::max(numInternalCameras_, internalIdsEnd_);
 }
 
 int CameraHalManager::getCameraInfo(unsigned int id, struct camera_info *info)

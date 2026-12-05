@@ -9,6 +9,7 @@
 
 #include <map>
 #include <stddef.h>
+#include <string>
 #include <tuple>
 #include <vector>
 
@@ -44,6 +45,8 @@ public:
 private:
 	LIBCAMERA_DISABLE_COPY_AND_MOVE(CameraHalManager)
 
+	unsigned int internalCameraId(const std::string &cameraId) const;
+
 	static constexpr unsigned int firstExternalCameraId_ = 1000;
 
 	CameraHalManager();
@@ -62,5 +65,6 @@ private:
 	libcamera::Mutex mutex_;
 
 	unsigned int numInternalCameras_;
+	unsigned int internalIdsEnd_ = 0;
 	unsigned int nextExternalCameraId_;
 };
