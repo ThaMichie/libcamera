@@ -1733,10 +1733,15 @@ int SimplePipelineHandler::start(Camera *camera, [[maybe_unused]] const ControlL
 	if (data->useConversion_ && !data->rawStream_) {
 		/*
 		 * When using the converter allocate a fixed number of internal
-		 * buffers.
+		 * buffers. The software ISP reads them on the CPU for its
+		 * statistics (and the CPU debayer for the whole image): ask for
+		 * cached, non-coherent memory where the driver supports it.
 		 */
 		ret = video->allocateBuffers(kNumInternalBuffers,
-					     &data->conversionBuffers_);
+					     &data->conversionBuffers_,
+					     data->swIsp_
+						     ? V4L2VideoDevice::BufferMemory::NonCoherent
+						     : V4L2VideoDevice::BufferMemory::Coherent);
 	} else {
 		/*
 		 * Otherwise, prepare for using buffers from either the raw stream, if
