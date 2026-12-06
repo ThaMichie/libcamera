@@ -1669,9 +1669,11 @@ CameraDevice::getResultMetadata(const Camera3RequestDescriptor &descriptor) cons
 	value32 = ANDROID_SENSOR_TEST_PATTERN_MODE_OFF;
 	resultMetadata->addEntry(ANDROID_SENSOR_TEST_PATTERN_MODE, value32);
 
+	/* The result reports the mode in use, OFF when the request names none */
+	value = ANDROID_STATISTICS_FACE_DETECT_MODE_OFF;
 	if (settings.getEntry(ANDROID_STATISTICS_FACE_DETECT_MODE, &entry))
-		resultMetadata->addEntry(ANDROID_STATISTICS_FACE_DETECT_MODE,
-					 entry.data.u8, 1);
+		value = *entry.data.u8;
+	resultMetadata->addEntry(ANDROID_STATISTICS_FACE_DETECT_MODE, value);
 
 	value = ANDROID_STATISTICS_LENS_SHADING_MAP_MODE_OFF;
 	resultMetadata->addEntry(ANDROID_STATISTICS_LENS_SHADING_MAP_MODE,
@@ -1695,10 +1697,19 @@ CameraDevice::getResultMetadata(const Camera3RequestDescriptor &descriptor) cons
 	const int64_t timestamp = metadata.get(controls::SensorTimestamp).value_or(0);
 	resultMetadata->addEntry(ANDROID_SENSOR_TIMESTAMP, timestamp);
 
+	/*
+	 * The pipeline depth is a required result key. Without a value from
+	 * the pipeline handler, report the advertised maximum.
+	 */
 	const auto &pipelineDepth = metadata.get(controls::draft::PipelineDepth);
-	if (pipelineDepth)
+	if (pipelineDepth) {
 		resultMetadata->addEntry(ANDROID_REQUEST_PIPELINE_DEPTH,
 					 *pipelineDepth);
+	} else if (capabilities_.staticMetadata()->getEntry(
+			   ANDROID_REQUEST_PIPELINE_MAX_DEPTH, &entry)) {
+		resultMetadata->addEntry(ANDROID_REQUEST_PIPELINE_DEPTH,
+					 *entry.data.u8);
+	}
 
 	const auto &exposureTime = metadata.get(controls::ExposureTime);
 	if (exposureTime)
