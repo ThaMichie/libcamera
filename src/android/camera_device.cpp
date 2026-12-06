@@ -626,6 +626,13 @@ int CameraDevice::configureStreams(camera3_stream_configuration_t *stream_list)
 	/* Before any configuration attempt, stop the camera. */
 	stop();
 
+	/*
+	 * Settings persist from request to request within a configuration:
+	 * the first request of a new one carries its own (camera3 requires
+	 * it).
+	 */
+	lastSettings_ = {};
+
 	if (stream_list->num_streams == 0) {
 		LOG(HAL, Error) << "No streams in configuration";
 		return -EINVAL;
@@ -1235,8 +1242,6 @@ int CameraDevice::processCaptureRequest(camera3_capture_request_t *camera3Reques
 	}
 
 	if (state_ == State::Stopped) {
-		lastSettings_ = {};
-
 		ret = camera_->start();
 		if (ret) {
 			LOG(HAL, Error) << "Failed to start camera";
