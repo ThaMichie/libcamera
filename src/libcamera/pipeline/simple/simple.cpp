@@ -210,6 +210,7 @@ public:
 	void clear();
 
 	SimpleFrameInfo *find(uint32_t frame);
+	std::vector<Request *> requests() const;
 
 private:
 	std::map<uint32_t, SimpleFrameInfo> frameInfo_;
@@ -238,6 +239,14 @@ SimpleFrameInfo *SimpleFrames::find(uint32_t frame)
 	if (info == frameInfo_.end())
 		return nullptr;
 	return &info->second;
+}
+
+std::vector<Request *> SimpleFrames::requests() const
+{
+	std::vector<Request *> requests;
+	for (const auto &[frame, info] : frameInfo_)
+		requests.push_back(info.request);
+	return requests;
 }
 
 struct SimplePipelineInfo {
@@ -1820,6 +1829,18 @@ void SimplePipelineHandler::stopDevice(Camera *camera)
 	video->releaseBuffers();
 
 	video->bufferReady.disconnect(data, &SimpleCameraData::imageBufferReady);
+
+	/*
+	 * Requests whose buffers have all come back can still wait for their
+	 * metadata. The software ISP returns the frames it didn't process
+	 * before stopping as cancelled buffers without statistics, so that
+	 * metadata never comes: complete these requests now, or they stay
+	 * queued to the camera after it has stopped.
+	 */
+	for (Request *request : data->frameInfo_.requests()) {
+		if (!request->hasPendingBuffers())
+			completeRequest(request);
+	}
 
 	data->frameInfo_.clear();
 	data->clearIncompleteRequests();
