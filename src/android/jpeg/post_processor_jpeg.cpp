@@ -7,7 +7,10 @@
 
 #include "post_processor_jpeg.h"
 
+#include <algorithm>
 #include <chrono>
+
+#include <libyuv/scale.h>
 
 #include "../camera_device.h"
 #include "../camera_metadata.h"
@@ -23,6 +26,9 @@
 
 #include <libcamera/formats.h>
 
+#include "libcamera/internal/formats.h"
+#include "libcamera/internal/mapped_framebuffer.h"
+
 using namespace libcamera;
 using namespace std::chrono_literals;
 
@@ -36,11 +42,6 @@ PostProcessorJpeg::PostProcessorJpeg(CameraDevice *const device)
 int PostProcessorJpeg::configure(const StreamConfiguration &inCfg,
 				 const StreamConfiguration &outCfg)
 {
-	if (inCfg.size != outCfg.size) {
-		LOG(JPEG, Error) << "Mismatch of input and output stream sizes";
-		return -EINVAL;
-	}
-
 	if (outCfg.pixelFormat != formats::MJPEG) {
 		LOG(JPEG, Error) << "Output stream pixel format is not JPEG";
 		return -EINVAL;
@@ -49,6 +50,47 @@ int PostProcessorJpeg::configure(const StreamConfiguration &inCfg,
 	streamSize_ = outCfg.size;
 
 	thumbnailer_.configure(inCfg.size, inCfg.pixelFormat, inCfg.stride);
+
+	/*
+	 * A source stream larger than the JPEG stream (one libcamera stream
+	 * serving every Android stream) is scaled down first, cropped centred
+	 * to the JPEG's aspect ratio as the YUV streams are.
+	 */
+	scale_ = inCfg.size != outCfg.size;
+	if (scale_) {
+		if (inCfg.pixelFormat != formats::NV12 ||
+		    !outCfg.size.width || !outCfg.size.height ||
+		    outCfg.size.width > inCfg.size.width ||
+		    outCfg.size.height > inCfg.size.height) {
+			LOG(JPEG, Error) << "Can't encode a " << outCfg.size
+					 << " JPEG from " << inCfg.toString();
+			return -EINVAL;
+		}
+
+		Size crop = inCfg.size;
+		const uint64_t srcW = inCfg.size.width, srcH = inCfg.size.height;
+		const uint64_t dstW = outCfg.size.width, dstH = outCfg.size.height;
+		if (srcW * dstH > srcH * dstW)
+			crop.width = std::min<uint64_t>(srcW, srcH * dstW / dstH) & ~1u;
+		else
+			crop.height = std::min<uint64_t>(srcH, srcW * dstH / dstW) & ~1u;
+		sourceCrop_ = Rectangle(((inCfg.size.width - crop.width) / 2) & ~1u,
+					((inCfg.size.height - crop.height) / 2) & ~1u,
+					crop);
+		sourceStride_ = inCfg.stride;
+
+		StreamConfiguration scaledCfg;
+		scaledCfg.size = outCfg.size;
+		scaledCfg.pixelFormat = formats::NV12;
+		scaledCfg.stride = outCfg.size.width;
+		scaled_.resize(PixelFormatInfo::info(formats::NV12)
+				       .frameSize(outCfg.size, 1));
+
+		LOG(JPEG, Debug) << "Scaling " << sourceCrop_ << " of "
+				 << inCfg.size << " to " << outCfg.size;
+
+		return scaledEncoder_.configure(scaledCfg);
+	}
 
 #if defined(OS_CHROMEOS)
 	encoder_ = std::make_unique<EncoderJea>();
@@ -106,9 +148,42 @@ void PostProcessorJpeg::generateThumbnail(const FrameBuffer &source,
 	}
 }
 
+/*
+ * Scale the source frame's crop into scaled_. Return 0 on success or a
+ * negative error code.
+ */
+int PostProcessorJpeg::scaleSource(const FrameBuffer &source)
+{
+	const MappedFrameBuffer mapped(&source, MappedFrameBuffer::MapFlag::Read);
+	if (!mapped.isValid() || mapped.planes().size() != 2) {
+		LOG(JPEG, Error) << "Failed to map the source frame";
+		return -EINVAL;
+	}
+
+	/* sourceCrop_ has even coordinates: chroma is subsampled by 2 */
+	const uint8_t *srcY = mapped.planes()[0].data() +
+			      sourceCrop_.y * sourceStride_ + sourceCrop_.x;
+	const uint8_t *srcUV = mapped.planes()[1].data() +
+			       sourceCrop_.y / 2 * sourceStride_ + sourceCrop_.x;
+	uint8_t *dstY = scaled_.data();
+	uint8_t *dstUV = dstY + streamSize_.width * streamSize_.height;
+
+	int ret = libyuv::NV12Scale(srcY, sourceStride_, srcUV, sourceStride_,
+				    sourceCrop_.width, sourceCrop_.height,
+				    dstY, streamSize_.width, dstUV, streamSize_.width,
+				    streamSize_.width, streamSize_.height,
+				    libyuv::FilterMode::kFilterBilinear);
+	if (ret) {
+		LOG(JPEG, Error) << "Failed NV12 scaling: " << ret;
+		return -EINVAL;
+	}
+
+	return 0;
+}
+
 void PostProcessorJpeg::process(Camera3RequestDescriptor::StreamBuffer *streamBuffer)
 {
-	ASSERT(encoder_);
+	ASSERT(encoder_ || scale_);
 
 	const FrameBuffer &source = *streamBuffer->srcBuffer;
 	CameraBuffer *destination = streamBuffer->dstBuffer.get();
@@ -202,7 +277,21 @@ void PostProcessorJpeg::process(Camera3RequestDescriptor::StreamBuffer *streamBu
 	const uint8_t quality = ret ? *entry.data.u8 : 95;
 	resultMetadata->addEntry(ANDROID_JPEG_QUALITY, quality);
 
-	int jpeg_size = encoder_->encode(streamBuffer, exif.data(), quality);
+	int jpeg_size;
+	if (scale_) {
+		jpeg_size = scaleSource(source);
+		if (jpeg_size == 0) {
+			const unsigned int ySize = streamSize_.width * streamSize_.height;
+			std::vector<std::span<uint8_t>> planes = {
+				{ scaled_.data(), ySize },
+				{ scaled_.data() + ySize, scaled_.size() - ySize },
+			};
+			jpeg_size = scaledEncoder_.encode(planes, destination->plane(0),
+							  exif.data(), quality);
+		}
+	} else {
+		jpeg_size = encoder_->encode(streamBuffer, exif.data(), quality);
+	}
 	if (jpeg_size < 0) {
 		LOG(JPEG, Error) << "Failed to encode stream image";
 		processComplete.emit(streamBuffer, PostProcessor::Status::Error);

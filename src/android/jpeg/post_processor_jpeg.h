@@ -11,6 +11,8 @@
 #include "encoder_libjpeg.h"
 #include "thumbnailer.h"
 
+#include <vector>
+
 #include <libcamera/geometry.h>
 
 class CameraDevice;
@@ -29,10 +31,18 @@ private:
 			       const libcamera::Size &targetSize,
 			       unsigned int quality,
 			       std::vector<unsigned char> *thumbnail);
+	int scaleSource(const libcamera::FrameBuffer &source);
 
 	CameraDevice *const cameraDevice_;
 	std::unique_ptr<Encoder> encoder_;
 	libcamera::Size streamSize_;
+
+	/* Set when the source stream is larger than the JPEG stream */
+	bool scale_ = false;
+	libcamera::Rectangle sourceCrop_;
+	unsigned int sourceStride_ = 0;
+	std::vector<uint8_t> scaled_;
+	EncoderLibJpeg scaledEncoder_;
 	EncoderLibJpeg thumbnailEncoder_;
 	Thumbnailer thumbnailer_;
 };

@@ -64,9 +64,9 @@ struct Camera3StreamConfig {
  * The libcamera stream is NV12 at the smallest size that covers every requested
  * stream. Its own Android stream, if one has that size, is filled directly; the
  * other YUV streams are scaled (and cropped to their aspect ratio) from it by
- * the YUV post-processor, and the JPEG stream is encoded from it, which needs
- * the JPEG stream to have that size. Without an Android stream of that size the
- * JPEG stream becomes the internal source stream.
+ * the YUV post-processor, and the JPEG stream is encoded from it (scaled down
+ * the same way when it is smaller). A JPEG stream of the covering size is the
+ * internal source stream.
  *
  * With copyAll, no Android buffer is given to libcamera: the libcamera stream
  * uses internal buffers and every Android stream is post-processed from them.
@@ -74,8 +74,7 @@ struct Camera3StreamConfig {
  * before they are mapped (see the 'android' platform backend).
  *
  * Return true if the configurations were merged, false if they can't be (raw
- * streams, a JPEG stream smaller than another stream, or no stream of the
- * covering size).
+ * streams, or no stream of the covering size).
  */
 bool mergeCamera3StreamConfigs(std::vector<Camera3StreamConfig> &configs,
 			       const camera3_stream_t *jpegStream, bool copyAll)
@@ -92,21 +91,23 @@ bool mergeCamera3StreamConfigs(std::vector<Camera3StreamConfig> &configs,
 		return stream->width == size.width && stream->height == size.height;
 	};
 
-	if (jpegStream && !hasSize(jpegStream))
-		return false;
-
 	Camera3StreamConfig merged;
 	merged.config.size = size;
 	merged.config.pixelFormat = formats::NV12;
 
 	/*
-	 * The source: the JPEG stream if there is one (always internal), else
-	 * a YUV stream of the covering size, direct unless copyAll.
+	 * The source: a JPEG stream of the covering size (always internal),
+	 * else a YUV stream of that size, direct unless copyAll. A smaller JPEG
+	 * stream is encoded from a scaled copy of the source.
 	 */
 	std::vector<Camera3StreamConfig::Camera3Stream> others;
-	if (jpegStream)
-		merged.streams.push_back({ const_cast<camera3_stream_t *>(jpegStream),
-					   CameraStream::Type::Internal });
+	if (jpegStream) {
+		auto *stream = const_cast<camera3_stream_t *>(jpegStream);
+		if (hasSize(jpegStream))
+			merged.streams.push_back({ stream, CameraStream::Type::Internal });
+		else
+			others.push_back({ stream, CameraStream::Type::Mapped });
+	}
 
 	for (const Camera3StreamConfig &config : configs) {
 		for (const auto &stream : config.streams) {
