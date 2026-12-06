@@ -523,13 +523,16 @@ int CameraCapabilities::initializeStreamConfigurations()
 
 	/*
 	 * The Camera3 specification suggests adding 1/2 and 1/4 of the maximum
-	 * resolution.
+	 * resolution. Align them down to 16 pixels: plain fractions of the
+	 * maximum (such as 1638x1232 from 3276x2464) suit neither video
+	 * encoders, which code 16x16 macroblocks, nor a sensor's binned mode,
+	 * whose output after the ISP's border is a few pixels smaller.
 	 */
 	for (unsigned int divider = 2;; divider <<= 1) {
-		Size derivedSize{
+		Size derivedSize = Size{
 			maxRes.width / divider,
 			maxRes.height / divider,
-		};
+		}.alignedDownTo(16, 16);
 
 		if (derivedSize.width < 320 ||
 		    derivedSize.height < 240)
