@@ -20,6 +20,9 @@
 
 #include "jpeg/post_processor_jpeg.h"
 #include "yuv/post_processor_yuv.h"
+#ifdef LIBCAMERA_ANDROID_GPU_POSTPROCESS
+#include "yuv/post_processor_gpu.h"
+#endif
 
 #include "camera_buffer.h"
 #include "camera_capabilities.h"
@@ -97,6 +100,12 @@ int CameraStream::configure()
 
 		switch (outFormat) {
 		case formats::NV12:
+#ifdef LIBCAMERA_ANDROID_GPU_POSTPROCESS
+			if (PostProcessorGpu::enabled()) {
+				postProcessor_ = std::make_unique<PostProcessorGpu>();
+				break;
+			}
+#endif
 			postProcessor_ = std::make_unique<PostProcessorYuv>();
 			break;
 
@@ -193,12 +202,15 @@ int CameraStream::process(Camera3RequestDescriptor::StreamBuffer *streamBuffer)
 	Size size = output.size;
 	if (camera3Stream_->format != HAL_PIXEL_FORMAT_BLOB)
 		size = Size(camera3Stream_->width, camera3Stream_->height);
-	streamBuffer->dstBuffer = std::make_unique<CameraBuffer>(
-		*streamBuffer->camera3Buffer, output.pixelFormat, size,
-		PROT_READ | PROT_WRITE);
-	if (!streamBuffer->dstBuffer->isValid()) {
-		LOG(HAL, Error) << "Failed to create destination buffer";
-		return -EINVAL;
+	/* A post-processor that writes on the GPU imports the buffer itself */
+	if (postProcessor_->cpuAccess()) {
+		streamBuffer->dstBuffer = std::make_unique<CameraBuffer>(
+			*streamBuffer->camera3Buffer, output.pixelFormat, size,
+			PROT_READ | PROT_WRITE);
+		if (!streamBuffer->dstBuffer->isValid()) {
+			LOG(HAL, Error) << "Failed to create destination buffer";
+			return -EINVAL;
+		}
 	}
 
 	worker_->queueRequest(streamBuffer);
@@ -333,6 +345,8 @@ void CameraStream::PostProcessorWorker::run()
 			std::vector<int> fds;
 			for (const FrameBuffer::Plane &plane :
 			     streamBuffer->srcBuffer->planes()) {
+				if (!postProcessor_->cpuAccess())
+					break;
 				if (std::find(fds.begin(), fds.end(), plane.fd.get()) != fds.end())
 					continue;
 				fds.push_back(plane.fd.get());
@@ -360,6 +374,10 @@ void CameraStream::PostProcessorWorker::run()
 		locker.lock();
 		state_ = State::Stopped;
 	}
+
+	/* The post-processor's thread-bound state (a GPU context) goes with it */
+	locker.unlock();
+	postProcessor_->threadExit();
 }
 
 void CameraStream::PostProcessorWorker::flush()

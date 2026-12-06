@@ -29,5 +29,14 @@ public:
 			      const libcamera::StreamConfiguration &outCfg) = 0;
 	virtual void process(Camera3RequestDescriptor::StreamBuffer *streamBuffer) = 0;
 
+	/*
+	 * Whether process() reads the source and writes the destination on the
+	 * CPU: the destination is then mapped and the source synced for CPU reads
+	 * before process() is called.
+	 */
+	virtual bool cpuAccess() const { return true; }
+	/* Called on the post-processing thread before it ends */
+	virtual void threadExit() {}
+
 	libcamera::Signal<Camera3RequestDescriptor::StreamBuffer *, Status> processComplete;
 };
