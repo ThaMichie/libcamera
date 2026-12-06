@@ -7,6 +7,7 @@
 
 #include "camera_stream.h"
 
+#include <algorithm>
 #include <errno.h>
 #include <poll.h>
 #include <string.h>
@@ -14,6 +15,8 @@
 #include <unistd.h>
 
 #include <libcamera/formats.h>
+
+#include "libcamera/internal/dma_buf_allocator.h"
 
 #include "jpeg/post_processor_jpeg.h"
 #include "yuv/post_processor_yuv.h"
@@ -318,7 +321,27 @@ void CameraStream::PostProcessorWorker::run()
 		requests_.pop();
 		locker.unlock();
 
-		postProcessor_->process(streamBuffer);
+		{
+			/*
+			 * The source frame was written by the camera pipeline
+			 * (the device or a GPU) and is read on the CPU here.
+			 * Internal buffers can come from a cached dma-buf heap:
+			 * bracket the reads with a dma-buf sync so that the CPU
+			 * doesn't see stale cache lines of an earlier frame.
+			 */
+			std::vector<DmaSyncer> syncers;
+			std::vector<int> fds;
+			for (const FrameBuffer::Plane &plane :
+			     streamBuffer->srcBuffer->planes()) {
+				if (std::find(fds.begin(), fds.end(), plane.fd.get()) != fds.end())
+					continue;
+				fds.push_back(plane.fd.get());
+				syncers.emplace_back(plane.fd,
+						     DmaSyncer::SyncType::Read);
+			}
+
+			postProcessor_->process(streamBuffer);
+		}
 
 		locker.lock();
 	}
