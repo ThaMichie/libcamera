@@ -383,6 +383,7 @@ int SoftwareIsp::start()
 	if (ret)
 		return ret;
 
+	debayer_->setStopping(false);
 	ispWorkerThread_.start();
 
 	return debayer_->invokeMethod(&Debayer::start,
@@ -401,6 +402,13 @@ void SoftwareIsp::stop()
 {
 	if (!ispWorkerThread_.isRunning())
 		return;
+
+	/*
+	 * Skip the frames still queued to the debayer: they are returned as
+	 * cancelled below. A camera3 flush must return quickly, and at full
+	 * size each queued frame would cost a whole processing run.
+	 */
+	debayer_->setStopping(true);
 
 	debayer_->invokeMethod(&Debayer::stop,
 			       ConnectionTypeBlocking);
@@ -434,7 +442,7 @@ void SoftwareIsp::stop()
 void SoftwareIsp::process(uint32_t frame, FrameBuffer *input, FrameBuffer *output)
 {
 	ipa_->computeParams(frame);
-	debayer_->invokeMethod(&Debayer::process,
+	debayer_->invokeMethod(&Debayer::processFrame,
 			       ConnectionTypeQueued, frame, input, output, debayerParams_);
 }
 

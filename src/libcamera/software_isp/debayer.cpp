@@ -107,6 +107,33 @@ Debayer::~Debayer()
 }
 
 /**
+ * \brief Process a frame unless the debayer is stopping
+ * \param[in] frame The frame number
+ * \param[in] input The input framebuffer
+ * \param[out] output The output framebuffer
+ * \param[in] params The parameters to be used in debayering the image
+ *
+ * The software ISP queues frames to the debayer's thread with this function.
+ * Once stopping has been announced with setStopping(), frames still in the
+ * queue are skipped: the software ISP returns their buffers as cancelled when
+ * it stops, instead of waiting for each of them to be processed.
+ */
+void Debayer::processFrame(uint32_t frame, FrameBuffer *input, FrameBuffer *output,
+			    const DebayerParams &params)
+{
+	if (stopping_.load(std::memory_order_relaxed))
+		return;
+
+	process(frame, input, output, params);
+}
+
+/**
+ * \fn Debayer::setStopping()
+ * \brief Announce that the debayer is about to stop, or has started again
+ * \param[in] stopping Whether frames still queued shall be skipped
+ */
+
+/**
  * \fn int Debayer::configure()
  * \brief Configure the debayer object according to the passed in parameters
  * \param[in] inputCfg The input configuration

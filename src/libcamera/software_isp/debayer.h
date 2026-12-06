@@ -11,6 +11,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <stdint.h>
 
 #include <libcamera/base/log.h>
@@ -50,6 +51,8 @@ public:
 	virtual uint32_t preferredInputStride([[maybe_unused]] const PixelFormat &inputFormat, [[maybe_unused]] const Size &size) { return 0; }
 
 	virtual void process(uint32_t frame, FrameBuffer *input, FrameBuffer *output, const DebayerParams &params) = 0;
+	void processFrame(uint32_t frame, FrameBuffer *input, FrameBuffer *output, const DebayerParams &params);
+	void setStopping(bool stopping) { stopping_.store(stopping, std::memory_order_relaxed); }
 	virtual int start() { return 0; }
 	virtual void stop() {}
 
@@ -83,6 +86,8 @@ public:
 	Benchmark bench_;
 
 private:
+	std::atomic<bool> stopping_ = false;
+
 	virtual Size patternSize(PixelFormat inputFormat) = 0;
 
 protected:
