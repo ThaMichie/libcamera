@@ -576,6 +576,8 @@ public:
 		blackLevel_ = 4096;
 		/* SMIA analogue gain code (0x0204): gain = 256 / (256 - code). */
 		gain_ = AnalogueGainLinear{ 0, 256, -1, 256 };
+		/* The kernel driver limits the exposure to the frame length less 8 lines. */
+		exposureMargin_ = 8;
 	}
 };
 REGISTER_CAMERA_SENSOR_HELPER("imx208", CameraSensorHelperImx208)
