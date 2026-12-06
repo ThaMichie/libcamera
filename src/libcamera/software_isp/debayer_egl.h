@@ -83,9 +83,11 @@ private:
 	GLuint programId_ = 0;
 
 	/*
-	 * YUV output: the debayer pass renders to rgbTexture_, then the
-	 * conversion program writes the luma (R8) and chroma (GR88) planes
-	 * of the output buffer, cached per buffer as for RGB output.
+	 * YUV output: the debayer pass renders the whole input 1:1 to
+	 * rgbTexture_ (demosaicing needs the Bayer sites at texel centres),
+	 * then the conversion program scales the centred crop given by
+	 * yuvTexCoords_ and writes the luma (R8) and chroma (GR88) planes of
+	 * the output buffer, cached per buffer as for RGB output.
 	 */
 	bool yuvOutput_ = false;
 	bool yuvSwapUV_ = false;
@@ -98,6 +100,7 @@ private:
 	GLint yuvUniformProjMatrix_;
 	GLint yuvUniformStrideFactor_;
 	std::optional<eGLImage> rgbTexture_;
+	GLfloat yuvTexCoords_[4][2];
 	std::deque<std::pair<SharedFD, std::unique_ptr<eGLImage>>> eglImageOutChromaCache_;
 
 	/* Pointer to object representing input texture */

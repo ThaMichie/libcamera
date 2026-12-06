@@ -339,6 +339,24 @@ int DebayerEGL::configure(const StreamConfiguration &inputCfg,
 	yuvSwapUV_ = outputPixelFormat_ == formats::NV21;
 	nativeOutputSize_ = outSizeRange.max;
 
+	/*
+	 * YUV output scales in the conversion pass: the centred part of the
+	 * debayered input with the output's aspect ratio, as large as the
+	 * native output size allows (crop rather than black bars).
+	 */
+	if (yuvOutput_) {
+		double s = std::max(static_cast<double>(outputSize_.width) / nativeOutputSize_.width,
+				    static_cast<double>(outputSize_.height) / nativeOutputSize_.height);
+		double w = outputSize_.width / s / width_;
+		double h = outputSize_.height / s / height_;
+		GLfloat u0 = (1.0 - w) / 2, u1 = (1.0 + w) / 2;
+		GLfloat v0 = (1.0 - h) / 2, v1 = (1.0 + h) / 2;
+		const GLfloat coords[4][2] = {
+			{ u0, v0 }, { u0, v1 }, { u1, v1 }, { u1, v0 },
+		};
+		std::copy(&coords[0][0], &coords[0][0] + 8, &yuvTexCoords_[0][0]);
+	}
+
 	window_.x = ((inputCfg.size.width - outputCfg.size.width) / 2) &
 		    ~(inputConfig_.patternSize.width - 1);
 	window_.y = ((inputCfg.size.height - outputCfg.size.height) / 2) &
@@ -412,6 +430,9 @@ void DebayerEGL::setShaderVariableValues(eGLImage &eglImageIn, const DebayerPara
 	 */
 	GLfloat scale = std::max((GLfloat)outputSize_.width / nativeOutputSize_.width,
 				 (GLfloat)outputSize_.height / nativeOutputSize_.height);
+	/* YUV output: demosaic 1:1, the conversion pass scales (yuvTexCoords_) */
+	if (yuvOutput_)
+		scale = 1.0f;
 	GLfloat trans = -(1.0f - scale);
 	GLfloat projMatrix[] = {
 		scale, 0, 0, 0,
@@ -636,12 +657,10 @@ int DebayerEGL::initYuvShaders()
 	yuvUniformStrideFactor_ = glGetUniformLocation(yuvProgramId_, "stride_factor");
 
 	/*
-	 * The debayered picture, sampled with linear filtering: luma
-	 * fragments fall on texel centres, chroma fragments between four
-	 * texels, whose mean the filter returns.
+	 * The debayered picture at the input size, sampled with linear
+	 * filtering, which scales it to the output.
 	 */
-	rgbTexture_.emplace(GL_RGBA, outputSize_.width, outputSize_.height,
-			    outputSize_.width * 4, GL_TEXTURE3, 3);
+	rgbTexture_.emplace(GL_RGBA, width_, height_, width_ * 4, GL_TEXTURE3, 3);
 	egl_.createOutputTexture2D(*rgbTexture_);
 	egl_.activateBindTexture(*rgbTexture_);
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
@@ -719,12 +738,6 @@ int DebayerEGL::convertToYuv(eGLImage &luma, eGLImage &chroma)
 		{ +1.0f, +1.0f },
 		{ +1.0f, -1.0f },
 	};
-	static const GLfloat tcoordinates[4][2] = {
-		{ 0.0f, 0.0f },
-		{ 0.0f, 1.0f },
-		{ 1.0f, 1.0f },
-		{ 1.0f, 0.0f },
-	};
 	static const GLfloat identity[] = {
 		1, 0, 0, 0,
 		0, 1, 0, 0,
@@ -739,7 +752,7 @@ int DebayerEGL::convertToYuv(eGLImage &luma, eGLImage &chroma)
 			      2 * sizeof(GLfloat), vcoordinates);
 	glEnableVertexAttribArray(yuvAttributeTexture_);
 	glVertexAttribPointer(yuvAttributeTexture_, 2, GL_FLOAT, GL_TRUE,
-			      2 * sizeof(GLfloat), tcoordinates);
+			      2 * sizeof(GLfloat), yuvTexCoords_);
 
 	egl_.activateBindTexture(*rgbTexture_);
 	glUniform1i(yuvUniformRgb_, rgbTexture_->texture_unit_uniform_id_);
