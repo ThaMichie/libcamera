@@ -14,6 +14,11 @@
 #include <unistd.h>
 #include <vector>
 
+#if __has_include(<cutils/properties.h>)
+#include <cutils/properties.h>
+#define LIBCAMERA_ANDROID_PROPERTIES 1
+#endif
+
 #include <libcamera/base/log.h>
 #include <libcamera/base/unique_fd.h>
 #include <libcamera/base/utils.h>
@@ -352,6 +357,18 @@ CameraDevice::CameraDevice(unsigned int id, std::shared_ptr<Camera> camera)
 
 	maker_ = "libcamera";
 	model_ = "cameraModel";
+
+#ifdef LIBCAMERA_ANDROID_PROPERTIES
+	/*
+	 * The device's own maker and model, as Build.MANUFACTURER and
+	 * Build.MODEL report them: JPEG EXIF data carries these.
+	 */
+	char value[PROPERTY_VALUE_MAX];
+	if (property_get("ro.product.manufacturer", value, nullptr) > 0)
+		maker_ = value;
+	if (property_get("ro.product.model", value, nullptr) > 0)
+		model_ = value;
+#endif
 
 	/* \todo Support getting properties on Android */
 	std::ifstream fstream("/var/cache/camera/camera.prop");
