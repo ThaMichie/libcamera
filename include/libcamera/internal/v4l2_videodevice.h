@@ -189,6 +189,11 @@ class V4L2VideoDevice : public V4L2Device
 public:
 	using Formats = std::map<V4L2PixelFormat, std::vector<SizeRange>>;
 
+	enum class BufferMemory {
+		Coherent,
+		NonCoherent,
+	};
+
 	explicit V4L2VideoDevice(const std::string &deviceNode);
 	explicit V4L2VideoDevice(const MediaEntity *entity);
 	~V4L2VideoDevice();
@@ -212,7 +217,8 @@ public:
 	int setSelection(unsigned int target, Rectangle *rect);
 
 	int allocateBuffers(unsigned int count,
-			    std::vector<std::unique_ptr<FrameBuffer>> *buffers);
+			    std::vector<std::unique_ptr<FrameBuffer>> *buffers,
+			    BufferMemory memory = BufferMemory::Coherent);
 	int exportBuffers(unsigned int count,
 			  std::vector<std::unique_ptr<FrameBuffer>> *buffers);
 	int importBuffers(unsigned int count);
@@ -258,9 +264,11 @@ private:
 	std::vector<V4L2PixelFormat> enumPixelformats(uint32_t code);
 	std::vector<SizeRange> enumSizes(V4L2PixelFormat pixelFormat);
 
-	int requestBuffers(unsigned int count, enum v4l2_memory memoryType);
+	int requestBuffers(unsigned int count, enum v4l2_memory memoryType,
+			   BufferMemory memory = BufferMemory::Coherent);
 	int createBuffers(unsigned int count,
-			  std::vector<std::unique_ptr<FrameBuffer>> *buffers);
+			  std::vector<std::unique_ptr<FrameBuffer>> *buffers,
+			  BufferMemory memory = BufferMemory::Coherent);
 	std::unique_ptr<FrameBuffer> createBuffer(unsigned int index);
 	UniqueFD exportDmabufFd(unsigned int index, unsigned int plane);
 

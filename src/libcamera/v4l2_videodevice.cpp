@@ -530,6 +530,27 @@ std::ostream &operator<<(std::ostream &out, const V4L2DeviceFormat &f)
  */
 
 /**
+ * \enum V4L2VideoDevice::BufferMemory
+ * \brief The kind of memory to allocate buffers from
+ *
+ * On platforms where devices don't snoop the CPU caches, the memory of
+ * coherent buffers is mapped uncached for the CPU, which makes CPU reads of
+ * the buffer contents slow. Drivers that support it can allocate
+ * non-coherent memory instead, which is mapped cached; the kernel then
+ * performs the cache maintenance when buffers are queued and dequeued.
+ *
+ * Non-coherent memory is a hint: when the driver doesn't support it (it
+ * doesn't report V4L2_BUF_CAP_SUPPORTS_MMAP_CACHE_HINTS), the kernel
+ * allocates coherent memory.
+ *
+ * \var V4L2VideoDevice::BufferMemory::Coherent
+ * \brief Coherent memory, the default
+ *
+ * \var V4L2VideoDevice::BufferMemory::NonCoherent
+ * \brief Non-coherent memory, for buffers whose contents the CPU reads
+ */
+
+/**
  * \brief Construct a V4L2VideoDevice
  * \param[in] deviceNode The file-system path to the video device node
  */
@@ -1308,7 +1329,8 @@ int V4L2VideoDevice::setSelection(unsigned int target, Rectangle *rect)
 }
 
 int V4L2VideoDevice::requestBuffers(unsigned int count,
-				    enum v4l2_memory memoryType)
+				    enum v4l2_memory memoryType,
+				    BufferMemory memory)
 {
 	struct v4l2_requestbuffers rb = {};
 	int ret;
@@ -1316,6 +1338,8 @@ int V4L2VideoDevice::requestBuffers(unsigned int count,
 	rb.count = count;
 	rb.type = bufferType_;
 	rb.memory = memoryType;
+	if (memory == BufferMemory::NonCoherent)
+		rb.flags = V4L2_MEMORY_FLAG_NON_COHERENT;
 
 	ret = ioctl(VIDIOC_REQBUFS, &rb);
 	if (ret < 0) {
@@ -1333,6 +1357,12 @@ int V4L2VideoDevice::requestBuffers(unsigned int count,
 		return -ENOMEM;
 	}
 
+	if (count && memory == BufferMemory::NonCoherent)
+		LOG(V4L2, Debug)
+			<< (rb.flags & V4L2_MEMORY_FLAG_NON_COHERENT
+				    ? "Non-coherent" : "Coherent")
+			<< " memory allocated";
+
 	LOG(V4L2, Debug) << rb.count << " buffers requested.";
 
 	return 0;
@@ -1342,6 +1372,7 @@ int V4L2VideoDevice::requestBuffers(unsigned int count,
  * \brief Allocate and export buffers from the video device
  * \param[in] count Number of buffers to allocate
  * \param[out] buffers Vector to store allocated buffers
+ * param[in] memory The kind of memory to allocate the buffers from
  *
  * This function wraps buffer allocation with the V4L2 MMAP memory type. It
  * requests \a count buffers from the driver, allocating the corresponding
@@ -1362,14 +1393,18 @@ int V4L2VideoDevice::requestBuffers(unsigned int count,
  * allocateBuffers() or imported with importBuffers(), this function returns
  * -EBUSY.
  *
+ * The \a memory hint selects coherent or non-coherent memory, see
+ * V4L2VideoDevice::BufferMemory.
+ *
  * \return The number of allocated buffers on success or a negative error code
  * otherwise
  * \retval -EBUSY buffers have already been allocated or imported
  */
 int V4L2VideoDevice::allocateBuffers(unsigned int count,
-				     std::vector<std::unique_ptr<FrameBuffer>> *buffers)
+				     std::vector<std::unique_ptr<FrameBuffer>> *buffers,
+				     BufferMemory memory)
 {
-	int ret = createBuffers(count, buffers);
+	int ret = createBuffers(count, buffers, memory);
 	if (ret < 0)
 		return ret;
 
@@ -1428,14 +1463,15 @@ int V4L2VideoDevice::exportBuffers(unsigned int count,
 }
 
 int V4L2VideoDevice::createBuffers(unsigned int count,
-				   std::vector<std::unique_ptr<FrameBuffer>> *buffers)
+				   std::vector<std::unique_ptr<FrameBuffer>> *buffers,
+				   BufferMemory memory)
 {
 	if (cache_) {
 		LOG(V4L2, Error) << "Buffers already allocated";
 		return -EINVAL;
 	}
 
-	int ret = requestBuffers(count, V4L2_MEMORY_MMAP);
+	int ret = requestBuffers(count, V4L2_MEMORY_MMAP, memory);
 	if (ret < 0)
 		return ret;
 
