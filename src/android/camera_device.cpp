@@ -986,6 +986,25 @@ int CameraDevice::processControls(Camera3RequestDescriptor *descriptor)
 		controls.set(controls::draft::FaceDetectMode, data[0]);
 	}
 
+	/*
+	 * The AE target FPS range bounds the frame duration the AGC may use:
+	 * without it the IPA falls back to its default limits and may lengthen
+	 * the exposure, and so the frame, beyond what the request allows.
+	 */
+	if (settings.getEntry(ANDROID_CONTROL_AE_TARGET_FPS_RANGE, &entry) &&
+	    entry.count == 2) {
+		const int32_t minFps = entry.data.i32[0];
+		const int32_t maxFps = entry.data.i32[1];
+
+		if (minFps > 0 && maxFps >= minFps) {
+			const int64_t minFrameDuration = 1000000 / maxFps;
+			const int64_t maxFrameDuration = 1000000 / minFps;
+
+			controls.set(controls::FrameDurationLimits,
+				     { minFrameDuration, maxFrameDuration });
+		}
+	}
+
 	if (settings.getEntry(ANDROID_SENSOR_TEST_PATTERN_MODE, &entry)) {
 		const int32_t data = *entry.data.i32;
 		int32_t testPatternMode = controls::draft::TestPatternModeOff;
