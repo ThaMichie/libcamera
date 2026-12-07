@@ -71,7 +71,9 @@ struct Camera3StreamConfig {
  * other YUV streams are scaled (and cropped to their aspect ratio) from it by
  * the YUV post-processor, and the JPEG stream is encoded from it (scaled down
  * the same way when it is smaller). A JPEG stream of the covering size is the
- * internal source stream.
+ * internal source stream. When no stream has the covering size, as with a 4:3
+ * preview and a 16:9 JPEG, the largest YUV stream is the source, with internal
+ * buffers of the covering size, and is scaled from them like the others.
  *
  * With copyAll, no Android buffer is given to libcamera: the libcamera stream
  * uses internal buffers and every Android stream is post-processed from them.
@@ -79,7 +81,7 @@ struct Camera3StreamConfig {
  * before they are mapped (see the 'android' platform backend).
  *
  * Return true if the configurations were merged, false if they can't be (raw
- * streams, or no stream of the covering size).
+ * streams).
  */
 bool mergeCamera3StreamConfigs(std::vector<Camera3StreamConfig> &configs,
 			       const camera3_stream_t *jpegStream, bool copyAll)
@@ -129,8 +131,26 @@ bool mergeCamera3StreamConfigs(std::vector<Camera3StreamConfig> &configs,
 		}
 	}
 
-	if (merged.streams.empty())
-		return false;
+	if (merged.streams.empty()) {
+		auto area = [](const camera3_stream_t *stream) {
+			return static_cast<uint64_t>(stream->width) * stream->height;
+		};
+
+		auto largest = others.end();
+		for (auto it = others.begin(); it != others.end(); ++it) {
+			if (it->stream == jpegStream)
+				continue;
+			if (largest == others.end() ||
+			    area(it->stream) > area(largest->stream))
+				largest = it;
+		}
+		if (largest == others.end())
+			return false;
+
+		merged.streams.push_back({ largest->stream,
+					   CameraStream::Type::Internal });
+		others.erase(largest);
+	}
 
 	/*
 	 * Streams produced in software are written by the CPU, and a direct
