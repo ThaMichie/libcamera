@@ -1,0 +1,1 @@
+include anchor for ../shaders/glsl_shaders.h (gen-sources.sh)
