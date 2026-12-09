@@ -191,6 +191,12 @@ int IPASoftIsp::init(const IPASettings &settings,
 
 int IPASoftIsp::configure(const IPAConfigInfo &configInfo, ControlInfoMap *ipaControls)
 {
+	/*
+	 * The sensor information given to init() describes the sensor format
+	 * at camera creation. Use the one of the configured format: the line
+	 * length, pixel rate and output size change with the sensor mode.
+	 */
+	context_.sensorInfo = configInfo.sensorInfo;
 	context_.sensorControls = configInfo.sensorControls;
 
 	/* Clear the IPA context before the streaming session. */
