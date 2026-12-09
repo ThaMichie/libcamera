@@ -59,16 +59,20 @@ public:
 	IPAConfigInfo() = default;
 
 	template<
-		typename T1 = ControlInfoMap,
-		std::enable_if_t<std::is_convertible_v<T1&&, ControlInfoMap>> * = nullptr
+		typename T1 = IPACameraSensorInfo,
+		typename T2 = ControlInfoMap,
+		std::enable_if_t<std::is_convertible_v<T1&&, IPACameraSensorInfo>> * = nullptr,
+		std::enable_if_t<std::is_convertible_v<T2&&, ControlInfoMap>> * = nullptr
 	>
-	IPAConfigInfo(T1 &&_sensorControls)
-		: sensorControls(std::forward<T1>(_sensorControls))
+	IPAConfigInfo(T1 &&_sensorInfo, T2 &&_sensorControls)
+		: sensorInfo(std::forward<T1>(_sensorInfo))
+		, sensorControls(std::forward<T2>(_sensorControls))
 	{
 	}
 #endif
 
 
+	IPACameraSensorInfo sensorInfo;
 	ControlInfoMap sensorControls;
 };
 

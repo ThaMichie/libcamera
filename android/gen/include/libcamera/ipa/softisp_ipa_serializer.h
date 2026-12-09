@@ -32,6 +32,12 @@ public:
 	{
 		std::vector<uint8_t> retData;
 
+		std::vector<uint8_t> sensorInfo;
+		std::tie(sensorInfo, std::ignore) =
+			IPADataSerializer<libcamera::IPACameraSensorInfo>::serialize(data.sensorInfo, cs);
+		appendPOD<uint32_t>(retData, sensorInfo.size());
+		retData.insert(retData.end(), sensorInfo.begin(), sensorInfo.end());
+
 		if (data.sensorControls.size() > 0) {
 			std::vector<uint8_t> sensorControls;
 			std::tie(sensorControls, std::ignore) =
@@ -62,6 +68,29 @@ public:
 		std::vector<uint8_t>::const_iterator m = dataBegin;
 
 		size_t dataSize = std::distance(dataBegin, dataEnd);
+
+		if (dataSize < 4) {
+			LOG(IPADataSerializer, Error)
+				<< "Failed to deserialize " << "sensorInfoSize"
+				<< ": not enough data, expected "
+				<< (4) << ", got " << (dataSize);
+			return ret;
+		}
+		const size_t sensorInfoSize = readPOD<uint32_t>(m, 0, dataEnd);
+		m += 4;
+		dataSize -= 4;
+		if (dataSize < sensorInfoSize) {
+			LOG(IPADataSerializer, Error)
+				<< "Failed to deserialize " << "sensorInfo"
+				<< ": not enough data, expected "
+				<< (sensorInfoSize) << ", got " << (dataSize);
+			return ret;
+		}
+		ret.sensorInfo =
+			IPADataSerializer<libcamera::IPACameraSensorInfo>::deserialize(m, m + sensorInfoSize, cs);
+		m += sensorInfoSize;
+		dataSize -= sensorInfoSize;
+
 
 		if (dataSize < 4) {
 			LOG(IPADataSerializer, Error)
