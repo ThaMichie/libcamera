@@ -695,6 +695,7 @@ void AgcAlgorithm::queueRequest(const agc::Session &session, agc::ActiveState &s
 
 /**
  * \brief Prepare a frame
+ * \param[in] session The agc session configuration
  * \param[in] state The agc active state
  * \param[in] frameContext The agc frame context
  *
@@ -708,19 +709,36 @@ void AgcAlgorithm::queueRequest(const agc::Session &session, agc::ActiveState &s
  *
  * \sa Algorithm::prepare()
  */
-void AgcAlgorithm::prepare(agc::ActiveState &state, agc::FrameContext &frameContext)
+void AgcAlgorithm::prepare(const agc::Session &session, agc::ActiveState &state,
+			   agc::FrameContext &frameContext)
 {
 	uint32_t activeAutoExposure = state.automatic.exposure;
 	double activeAutoGain = state.automatic.gain;
 	double activeAutoQGain = state.automatic.quantizationGain;
 
-	/* Populate exposure and gain in auto mode */
+	/*
+	 * Populate exposure and gain in auto mode.
+	 *
+	 * The automatic exposure was computed by process() under the frame
+	 * duration limits of an earlier frame. When FrameDurationLimits has
+	 * been lowered since, it may not fit in this frame: clamp it to this
+	 * frame's own limits, and keep the exposure value by moving the
+	 * difference to the analogue gain, within the sensor limits.
+	 */
 	if (frameContext.autoExposureEnabled) {
-		frameContext.exposure = activeAutoExposure;
+		frameContext.exposure = clampExposure(session, frameContext,
+						      activeAutoExposure);
 		frameContext.quantizationGain = activeAutoQGain;
 	}
 	if (frameContext.autoGainEnabled) {
-		frameContext.gain = activeAutoGain;
+		double gain = activeAutoGain;
+
+		if (frameContext.autoExposureEnabled &&
+		    frameContext.exposure < activeAutoExposure)
+			gain = std::min(gain * activeAutoExposure / frameContext.exposure,
+					session.maxAnalogueGain);
+
+		frameContext.gain = gain;
 		frameContext.quantizationGain = activeAutoQGain;
 	}
 
